@@ -30,7 +30,17 @@ systemctl enable --now station@NAME         # go live, separately
 
 A machine set up with the single-instance files below (`station.nft` naming user `station`, a one-AI `station.slice`) is refused until `--migrate`, which backs those files up as `*.legacy-TIMESTAMP` first. Instances are isolated by user, slice and the network rule, but not from each other's ports 10000 and up. Each instance needs its own Telegram bot and Bilibili account; a model subscription can be shared, along with its rate limits. `station-codex-sync` still targets user `station`; adjust `--user`/`--dest` per instance.
 
-The single-instance steps below are how vps1 was deployed (user `station`, `station.service`, `station.slice`, `station.nft`) and stay valid there.
+### Native Antigravity instance (experimental)
+
+Use a private (0700) Unix login home under a separate unprivileged user. Install a pinned, root-owned `agy` executable outside all other users' homes. Log in interactively as this new user; do not copy anyone else's OAuth state or pass API keys in the service environment. Pin and re-test the executable before upgrading it.
+
+Set `provider: agy`, `model: gemini-4-neon`, `effort: low`, `fallback: []`, the instance's own `home`, and `agy.command` to the executable's absolute path in `station.yaml`. Leave `runner.user` unset. `station check` validates config, the binary path, and the account without launching agy. It does not validate login, inference or native sandbox behavior. Run one explicitly approved bounded live turn and resume under the actual instance account before enabling the service.
+
+Station supplies the inbox and board once per native turn. AGY runs its own tools; Station's tool-by-tool pacing, transcripts and `focus`/model fallback are not used. Final structured output signals registration, sleep and the basic wake interval. Token usage is logged per native turn; without a configured model price it remains unpriced. The AGY terminal sandbox is not a substitute for the Unix user, systemd and network boundary.
+
+The CLI keeps the native history. Station sends only the new environment input, resumes the saved conversation ID, and starts a new conversation with a short checkpoint every `agy.rotate_after_turns` (default 40) or once the live context passes `agy.rotate_context_tokens` (default 160000, at most 240000). agy's own automatic compaction is lossy and fires around 250K tokens whatever the model's advertised window (upstream issues #1245, #1432, #2028), so Station rotates before it. If a native checkpoint step is seen anyway, the log records `agy_native_compaction`. Rotation is lossy too. Keep important details in files. Station rejects oversized input instead of relying on the CLI's silent truncation. A failed or interrupted native turn can have performed side effects: Station does not replay it. With the instance stopped, inspect the native conversation and effects, back up `state/state.json`, and only then clear `agy_in_flight` to explicitly allow another turn. Remove the current thread's AGY conversation mapping only if intentionally abandoning that conversation; preserve its `handoff` if still applicable.
+
+The single-instance steps below are how vps1 was deployed (user `station`, `station.service`, `station.nft`) and stay valid there.
 
 ## Steps
 

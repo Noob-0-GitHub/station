@@ -92,7 +92,12 @@ def check(root: Path) -> int:
     # Construct, but run nothing: board command panels and hooks are the AI's code with side effects.
     life = Life(root, echo=lambda *_: None)
     life.tools()
-    life.router.check()  # the main model and every fallback, constructed without a call
+    try:
+        if life.native_agy() is None:
+            life.router.check()  # the main model and every fallback, constructed without a call
+    except loop.LLMError as e:
+        print(f"station check: {e}", file=sys.stderr)
+        return 2
     print("ok")
     return 0
 

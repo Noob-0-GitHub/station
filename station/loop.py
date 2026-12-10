@@ -1261,7 +1261,47 @@ class Life:
             history.append(msg)
         return self.resume_sleep(history)
 
+    def native_agy(self):
+        from .agy import PROVIDER, NativeTurns, require_account
+
+        if self.cfg["provider"] != PROVIDER:
+            return None
+        require_account(self.home, self.cfg["runner"]["user"])
+        return NativeTurns(self.cfg, self.home)
+
+    def _call_agy(self, agy, history: list[dict]) -> dict:
+        from .agy import PROVIDER, environment_prompt
+
+        thread = self.state["threads"][self.state["current"]]
+        registered = self.state["status"] == "registered"
+        board = self.board.render(self.board_env(), **self.board_visibility()) if registered else None
+        prompt = environment_prompt(history, board)
+        self.last_route = {"provider": PROVIDER, "model": self.cfg["model"]}
+        self.state["agy_in_flight"] = True
+        self.store.save_state(self.state)
+        self.in_model_call = True
+        try:
+            response, checkpoint = agy.turn(prompt, thread.get("agy", {}), registered)
+        except CallInterrupted:
+            raise Stop() from None
+        finally:
+            self.in_model_call = False
+        before = thread.get("agy", {})
+        if checkpoint["native_compactions"] > (before.get("native_compactions", 0)
+                                               if before.get("conversation") == checkpoint["conversation"] else 0):
+            # agy's own lossy compaction fired despite rotation: record it so it can be investigated.
+            self.store.log("agy_native_compaction", conversation=checkpoint["conversation"],
+                           context=checkpoint["context"])
+        if before.get("conversation") and before.get("conversation") != checkpoint["conversation"]:
+            self.store.log("agy_rotate", turns=before.get("turns"), context=before.get("context"))
+        thread["agy"] = checkpoint
+        return response
+
     def run(self, max_calls: int | None = None) -> str:
+        agy = self.native_agy()
+        if agy is not None and self.state.get("agy_in_flight"):
+            self.echo("! An agy turn did not commit. Verify its side effects before clearing agy_in_flight.")
+            return "agy_blocked"
         credits_mod.validate(self.cfg["credits"])
         if self.cfg["schedule"].get("morning_at") is not None:
             from .schedule import next_morning
@@ -1294,15 +1334,18 @@ class Life:
                 self.heartbeat()
                 self.credit_gate(history)
                 self.disk_gate(history)
-                history = self.maybe_compress(history)
+                if agy is None:
+                    history = self.maybe_compress(history)
                 if self.prepare_board_recall(history):
                     self.credit_gate(history)  # embeddings may have consumed the remaining allowance
                     # That gate may have waited through a reset. Revalidate locally,
                     # never start a second paid search merely because time passed.
                     self.prepare_board_recall(history, validate_only=True)
-                system, tools, messages = self.compose(history)
                 try:
-                    response = self.call_model(system, tools, messages)
+                    if agy is None:
+                        response = self.call_model(*self.compose(history))
+                    else:
+                        response = self._call_agy(agy, history)
                 except LLMError as e:
                     failures.append((time.time(), e))
                     self._model_failed(failures)
@@ -1322,7 +1365,7 @@ class Life:
                 self.store.save_state(self.state)
                 nxt = self.handle_reply(content)
                 if nxt is not None:
-                    hint = self.compress_hint()
+                    hint = self.compress_hint() if agy is None else None
                     if hint:
                         nxt["content"].append(hint)
                     self.store.append_history(tid, nxt)
@@ -1342,6 +1385,8 @@ class Life:
                             self.store.rewrite_history(tid, history)
                 if self.pending_switch and self.state["status"] == "registered":
                     history = self.recover(self.apply_switch())
+                if agy is not None:
+                    self.state.pop("agy_in_flight", None)
                 self.store.save_state(self.state)
                 self.confirm()
                 history = self.resume_sleep(history)
@@ -1353,6 +1398,12 @@ class Life:
         except Restart:
             self._exit_reason = "reload"
             return "restart"
+        except LLMError:
+            if agy is None or not self.state.get("agy_in_flight"):
+                raise
+            # _model_failed already recorded this. Stop cleanly instead of asking the launcher
+            # to restart/roll back a process that may have performed external side effects.
+            return "agy_blocked"
         except Exception as e:
             self._crashed(e)
             raise

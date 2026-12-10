@@ -1,0 +1,182 @@
+"""Offline Station life-loop tests through an executable that speaks agy's NDJSON."""
+
+import json
+import os
+from pathlib import Path
+import sys
+import threading
+import time
+
+import pytest
+
+from station import agy, cli
+from station.llm import LLMError
+from station.loop import Life
+
+
+FAKE = r'''
+import json
+import os
+from pathlib import Path
+import sys
+
+assert "--sandbox" in sys.argv
+assert "GEMINI_API_KEY" not in os.environ
+assert Path(os.environ["HOME"]) == Path.cwd()
+assert json.loads(sys.argv[sys.argv.index("--json-schema") + 1])["type"] == "object"
+resume = next((s.split("=", 1)[1] for s in sys.argv if s.startswith("--conversation=")), None)
+frame = json.loads(sys.stdin.readline())
+assert frame["event"] == "user"
+with open("calls.jsonl", "a") as f:
+    f.write(json.dumps({"resume": resume, "prompt": frame["message"]["content"]}) + "\n")
+steps = json.loads(Path("script.json").read_text())
+step_frames = json.loads(Path("frames.json").read_text()) if Path("frames.json").exists() else []
+step = steps.pop(0)
+Path("script.json").write_text(json.dumps(steps))
+os.close(os.open("umask-probe", os.O_CREAT | os.O_WRONLY, 0o666))
+if isinstance(step, dict) and step.pop("_frames", None):
+    for f in step_frames:
+        print(json.dumps(f))
+if step == "interrupted":
+    print(json.dumps({"event": "result", "result": {"status": "ERROR", "error": "fake-private-value"}}))
+    sys.exit(1)
+print(json.dumps({"event": "step_update", "step_update": {"tool_name": "native-example"}}))
+print(json.dumps({"event": "result", "result": step}))
+'''
+CID = "11111111-1111-4111-8111-111111111111"
+NEW = "22222222-2222-4222-8222-222222222222"
+
+
+def result(action, cid=CID, *, note="checkpoint PLUM-4471", name="", minutes=-1):
+    final = {"action": action, "text": f"final {action}", "name": name, "handoff": note,
+             "interval_minutes": minutes}
+    return {"status": "SUCCESS", "conversation_id": cid, "response": json.dumps(final),
+            "usage": {"input_tokens": 16, "cache_read_tokens": 30, "output_tokens": 8, "thinking_tokens": 2}}
+
+
+@pytest.fixture
+def fake_instance(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir(mode=0o700)
+    binary = tmp_path / "agy-fake"
+    binary.write_text(f"#!{sys.executable}\n" + FAKE)
+    binary.chmod(0o700)
+    (tmp_path / "station.yaml").write_text(f"""
+provider: agy
+model: gemini-4-neon
+agy: {{command: '{binary}', timeout_seconds: 5, rotate_after_turns: 2}}
+credits: {{allowances: {{daily: 5, weekly: 17.5}}}}
+pace: {{gap_seconds: 0}}
+schedule: {{default_minutes: 0, poll_seconds: 0.02}}
+memory: {{enabled: false}}
+reload: {{enabled: false}}
+restart: {{wake: false}}
+""")
+    # Exercise the transport and loop as-is; pytest's temporary home is not a login home.
+    monkeypatch.setattr(agy, "require_account", lambda *_: None)
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-value-must-not-be-inherited")
+    return tmp_path, home
+
+
+def read_calls(home):
+    return [json.loads(s) for s in (home / "calls.jsonl").read_text().splitlines()]
+
+
+def test_native_turn_registers_sleeps_wakes_and_rotates_with_checkpoint(fake_instance):
+    root, home = fake_instance
+    (home / "script.json").write_text(json.dumps([result("register", name="Nia Xu"), result("sleep", minutes=0),
+                                                    result("continue", NEW)]))
+    assert cli.check(root) == 0
+    assert not (home / "calls.jsonl").exists()
+    life = Life(root, echo=lambda *_: None)
+    errors = []
+
+    def wake_after_sleep():
+        until = time.monotonic() + 5
+        while time.monotonic() < until:
+            if life.store.load_state().get("sleep"):
+                cli.main(["--root", str(root), "say", "--wake", "new message after sleep"])
+                return
+            time.sleep(0.01)
+        errors.append("did not observe sleep")
+        life.stopping = True
+
+    thread = threading.Thread(target=wake_after_sleep)
+    thread.start()
+    try:
+        assert life.run(max_calls=2) == "max_calls"
+    finally:
+        thread.join()
+    assert not errors
+    life = Life(root, echo=lambda *_: None)
+    assert life.run(max_calls=1) == "max_calls"
+    first, sleep, woke = read_calls(home)
+    assert first["resume"] is None and "Terms" in first["prompt"]
+    assert sleep["resume"] == CID and "Welcome to Station, Nia Xu" in sleep["prompt"]
+    assert "<board>" in sleep["prompt"] and "checkpoint PLUM-4471" not in sleep["prompt"]
+    assert woke["resume"] is None and "checkpoint PLUM-4471" in woke["prompt"]
+    assert "new message after sleep" in woke["prompt"] and "Woke after" in woke["prompt"]
+    assert "Welcome to Station, Nia Xu" not in woke["prompt"]
+    assert life.state["threads"]["main"]["agy"]["conversation"] == NEW
+    assert "agy_in_flight" not in life.state
+
+
+def test_native_turn_resumes_same_conversation_after_station_restart(fake_instance):
+    root, home = fake_instance
+    (home / "script.json").write_text(json.dumps([result("register", name="Nia Xu"), result("continue")]))
+    assert Life(root, echo=lambda *_: None).run(max_calls=1) == "max_calls"
+    assert Life(root, echo=lambda *_: None).run(max_calls=1) == "max_calls"
+    assert [c["resume"] for c in read_calls(home)] == [None, CID]
+
+
+@pytest.mark.parametrize("failure", ["interrupted", result("continue", NEW)])
+def test_uncertain_native_turn_does_not_replay_or_roll_to_new_conversation(fake_instance, failure):
+    root, home = fake_instance
+    (home / "script.json").write_text(json.dumps([result("register", name="Nia Xu"), failure]))
+    assert Life(root, echo=lambda *_: None).run(max_calls=2) == "agy_blocked"
+    assert Life(root, echo=lambda *_: None).run(max_calls=2) == "agy_blocked"
+    assert [c["resume"] for c in read_calls(home)] == [None, CID]
+    assert "fake-private-value" not in (root / "state" / "errors.jsonl").read_text()
+
+
+def test_native_turn_rejects_oversized_utf8_input_before_start(fake_instance):
+    root, home = fake_instance
+    life = Life(root, echo=lambda *_: None)
+    life.store.append_history("main", {"role": "user", "content": [{"type": "text", "text": "界" * 51_000}]})
+    assert life.run(max_calls=1) == "agy_blocked"
+    assert "no input sent" in (root / "state" / "errors.jsonl").read_text()
+    assert not (home / "calls.jsonl").exists()
+
+
+def test_native_turn_rejects_root(tmp_path):
+    if os.geteuid() != 0:
+        pytest.skip("root-only check")
+    with pytest.raises(LLMError, match="unprivileged"):
+        agy.require_account(Path(tmp_path), None)
+
+
+def test_rotates_on_live_context_and_logs_native_compaction(fake_instance):
+    root, home = fake_instance
+    (root / "station.yaml").write_text((root / "station.yaml").read_text().replace(
+        "rotate_after_turns: 2}", "rotate_after_turns: 99, rotate_context_tokens: 20000}"))
+    (home / "frames.json").write_text(json.dumps([
+        {"event": "step_update", "step_update": {"step_type": "checkpoint", "state": "DONE"}},
+        {"event": "step_update", "step_update": {"step_type": "agent_response",
+                                                  "usage": {"input_tokens": 5000, "cache_read_tokens": 20000}}}]))
+    big = result("continue")
+    big["_frames"] = True
+    (home / "script.json").write_text(json.dumps([result("register", name="Nia Xu"), big, result("continue", NEW)]))
+    assert Life(root, echo=lambda *_: None).run(max_calls=3) == "max_calls"
+    assert [c["resume"] for c in read_calls(home)] == [None, CID, None]
+    log = (root / "state" / "log.jsonl").read_text()
+    assert '"agy_native_compaction"' in log and '"agy_rotate"' in log
+    assert "checkpoint PLUM-4471" in read_calls(home)[2]["prompt"]
+    assert (home / "umask-probe").stat().st_mode & 0o077 == 0
+
+
+def test_check_rejects_rotation_past_native_compaction(fake_instance, capsys):
+    root, _ = fake_instance
+    (root / "station.yaml").write_text((root / "station.yaml").read_text().replace(
+        "rotate_after_turns: 2}", "rotate_after_turns: 2, rotate_context_tokens: 300000}"))
+    assert cli.check(root) == 2
+    assert "250K" in capsys.readouterr().err

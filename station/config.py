@@ -21,6 +21,13 @@ DEFAULTS: dict = {
     "fallback": [],
     "fallback_retry_per_hour": 3,  # while on a fallback, how often the main model is tried again
     "max_tokens": 16000,
+    "agy": {
+        "command": "/opt/station-agy/agy",  # provider: agy (native turn mode, not a fallback)
+        "timeout_seconds": 600,
+        "rotate_after_turns": 40,  # start a new native conversation with the most recent checkpoint
+        # ... or once the live context passes this; agy's own lossy compaction fires around 250K.
+        "rotate_context_tokens": 160000,
+    },
     "cache_ttl": "1h",  # Anthropic only: "5m" or "1h"
     "codex": {
         # Production: path of the access-token file written by root (scripts/codex-token-sync.py).
