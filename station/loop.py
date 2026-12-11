@@ -1287,13 +1287,16 @@ class Life:
         finally:
             self.in_model_call = False
         before = thread.get("agy", {})
+        for kind, data in checkpoint.pop("_notes"):
+            self.store.log(kind, **data)
+        summary_usage = checkpoint.pop("_summary_usage")
+        if summary_usage:
+            self.record_usage(summary_usage, kind="compress")
         if checkpoint["native_compactions"] > (before.get("native_compactions", 0)
                                                if before.get("conversation") == checkpoint["conversation"] else 0):
             # agy's own lossy compaction fired despite rotation: record it so it can be investigated.
             self.store.log("agy_native_compaction", conversation=checkpoint["conversation"],
                            context=checkpoint["context"])
-        if before.get("conversation") and before.get("conversation") != checkpoint["conversation"]:
-            self.store.log("agy_rotate", turns=before.get("turns"), context=before.get("context"))
         thread["agy"] = checkpoint
         return response
 

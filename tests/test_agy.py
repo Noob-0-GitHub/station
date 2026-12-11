@@ -47,9 +47,8 @@ CID = "11111111-1111-4111-8111-111111111111"
 NEW = "22222222-2222-4222-8222-222222222222"
 
 
-def result(action, cid=CID, *, note="checkpoint PLUM-4471", name="", minutes=-1):
-    final = {"action": action, "text": f"final {action}", "name": name, "handoff": note,
-             "interval_minutes": minutes}
+def result(action, cid=CID, *, name="", minutes=-1):
+    final = {"action": action, "text": f"final {action}", "name": name, "interval_minutes": minutes}
     return {"status": "SUCCESS", "conversation_id": cid, "response": json.dumps(final),
             "usage": {"input_tokens": 16, "cache_read_tokens": 30, "output_tokens": 8, "thinking_tokens": 2}}
 
@@ -78,6 +77,11 @@ restart: {{wake: false}}
     return tmp_path, home
 
 
+def summary(text="checkpoint PLUM-4471", cid=CID):
+    return {"status": "SUCCESS", "conversation_id": cid, "response": json.dumps({"summary": text}),
+            "usage": {"input_tokens": 5, "cache_read_tokens": 30, "output_tokens": 40, "thinking_tokens": 1}}
+
+
 def read_calls(home):
     return [json.loads(s) for s in (home / "calls.jsonl").read_text().splitlines()]
 
@@ -85,7 +89,7 @@ def read_calls(home):
 def test_native_turn_registers_sleeps_wakes_and_rotates_with_checkpoint(fake_instance):
     root, home = fake_instance
     (home / "script.json").write_text(json.dumps([result("register", name="Nia Xu"), result("sleep", minutes=0),
-                                                    result("continue", NEW)]))
+                                                    summary(), result("continue", NEW)]))
     assert cli.check(root) == 0
     assert not (home / "calls.jsonl").exists()
     life = Life(root, echo=lambda *_: None)
@@ -110,7 +114,8 @@ def test_native_turn_registers_sleeps_wakes_and_rotates_with_checkpoint(fake_ins
     assert not errors
     life = Life(root, echo=lambda *_: None)
     assert life.run(max_calls=1) == "max_calls"
-    first, sleep, woke = read_calls(home)
+    first, sleep, summarize, woke = read_calls(home)
+    assert summarize["resume"] == CID and "handoff" in summarize["prompt"]
     assert first["resume"] is None and "Terms" in first["prompt"]
     assert sleep["resume"] == CID and "Welcome to Station, Nia Xu" in sleep["prompt"]
     assert "<board>" in sleep["prompt"] and "checkpoint PLUM-4471" not in sleep["prompt"]
@@ -165,12 +170,12 @@ def test_rotates_on_live_context_and_logs_native_compaction(fake_instance):
                                                   "usage": {"input_tokens": 5000, "cache_read_tokens": 20000}}}]))
     big = result("continue")
     big["_frames"] = True
-    (home / "script.json").write_text(json.dumps([result("register", name="Nia Xu"), big, result("continue", NEW)]))
+    (home / "script.json").write_text(json.dumps([result("register", name="Nia Xu"), big, summary(), result("continue", NEW)]))
     assert Life(root, echo=lambda *_: None).run(max_calls=3) == "max_calls"
-    assert [c["resume"] for c in read_calls(home)] == [None, CID, None]
+    assert [c["resume"] for c in read_calls(home)] == [None, CID, CID, None]
     log = (root / "state" / "log.jsonl").read_text()
     assert '"agy_native_compaction"' in log and '"agy_rotate"' in log
-    assert "checkpoint PLUM-4471" in read_calls(home)[2]["prompt"]
+    assert "checkpoint PLUM-4471" in read_calls(home)[3]["prompt"]
     assert (home / "umask-probe").stat().st_mode & 0o077 == 0
 
 
@@ -180,3 +185,12 @@ def test_check_rejects_rotation_past_native_compaction(fake_instance, capsys):
         "rotate_after_turns: 2}", "rotate_after_turns: 2, rotate_context_tokens: 300000}"))
     assert cli.check(root) == 2
     assert "250K" in capsys.readouterr().err
+
+
+def test_failed_handoff_keeps_the_old_conversation(fake_instance):
+    root, home = fake_instance
+    (home / "script.json").write_text(json.dumps([result("register", name="Nia Xu"), result("continue"),
+                                                    "interrupted", result("continue")]))
+    assert Life(root, echo=lambda *_: None).run(max_calls=3) == "max_calls"
+    assert [c["resume"] for c in read_calls(home)] == [None, CID, CID, CID]
+    assert '"agy_summary_failed"' in (root / "state" / "log.jsonl").read_text()
