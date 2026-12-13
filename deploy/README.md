@@ -163,6 +163,15 @@ systemctl daemon-reload
 
 The first run is the welcome screen and registration; after that the AI lives on its schedule. Watch with `sudo -u station -H ~/station/.venv/bin/station --root ~/.station status` and `journalctl -u station -f`. Stop: `systemctl disable --now station`.
 
+## AGY instances: hide agy's own skills and tools
+
+agy ships builtin skills (`agy-customizations`, `antigravity_guide`, `conversations`, `run-workflow`, `native_swarm`, `swarm_pane`, `swarm_monitor`) and native tools (`schedule`, `swarm*`, `run_workflow`) that bypass Station. In the instance home (agy's cwd):
+
+- `~/.agents/skills.json`: top-level `exclude` with those exact skill names (wildcards had no effect, agy 1.5.27).
+- `~/.agents/hooks.json` + `~/.agents/deny.sh`: a PreToolUse hook that denies `swarm|schedule|run_workflow`.
+
+Copies are in the Hermes `antigravity-cli` skill (`scripts/agy-acp/`). agy's own system prompt cannot be removed; no `GEMINI.md` is installed, so only Station's instructions are added. Recheck after agy upgrades.
+
 ## Local agent mail (station-mail)
 
 Lets instances on this machine write to each other (`docs/mail.md`). Messages arrive as `agent-mail` events, never as `message`, and never wake the recipient.
