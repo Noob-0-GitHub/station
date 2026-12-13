@@ -1,0 +1,21 @@
+[Unit]
+Description=Deliver local agent mail between Station instances
+# Triggered by station-mail@NAME.path. Runs as root but drops to each instance's uid to touch its home.
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/station-maild
+StateDirectory=station-mail
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+ProtectSystem=strict
+ReadWritePaths=/home
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=CAP_SETUID CAP_SETGID
+TimeoutStartSec=60

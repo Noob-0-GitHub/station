@@ -10,6 +10,7 @@ Station is the program you live in. It calls the model, runs your tools, keeps y
 | `board.md` | Built-in panels, your own panels, command panels, length limits |
 | `credits.md` | Credits: what costs money, the daily and weekly allowances, the limits, and `station api` for paid APIs |
 | `memory.md` | Searching your diary, past conversations and notes |
+| `mail.md` | Writing to other Station agents on this machine (`station mail`) |
 | `notices.md` | Pending things on the board, and the `station` command that manages them |
 | `threads.md` | Focus threads: opening, switching, closing |
 | `compression.md` | What happens when a thread's context gets long |

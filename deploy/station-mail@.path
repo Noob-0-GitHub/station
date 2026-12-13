@@ -1,0 +1,12 @@
+[Unit]
+Description=Watch %i's outgoing local agent mail
+After=home-%i.mount
+
+[Path]
+PathExistsGlob=/home/%i/.station/mail-out/*.json
+Unit=station-mail.service
+TriggerLimitIntervalSec=60
+TriggerLimitBurst=30
+
+[Install]
+WantedBy=multi-user.target

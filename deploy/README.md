@@ -163,6 +163,26 @@ systemctl daemon-reload
 
 The first run is the welcome screen and registration; after that the AI lives on its schedule. Watch with `sudo -u station -H ~/station/.venv/bin/station --root ~/.station status` and `journalctl -u station -f`. Stop: `systemctl disable --now station`.
 
+## Local agent mail (station-mail)
+
+Lets instances on this machine write to each other (`docs/mail.md`). Messages arrive as `agent-mail` events, never as `message`, and never wake the recipient.
+
+- `station-maild` runs as root but touches an instance home only from a child process that has dropped to that instance's uid, so symlinks in a home cannot reach anything the instance itself could not. It uses only the Python standard library and never imports from an instance home. It sends nothing over the network (`PrivateNetwork=yes`).
+- Instances are the users that have a `station-NAME.slice`. The sender is taken from the account whose spool held the file.
+- One `station-mail@NAME.path` per instance starts `station-mail.service` when `~/.station/mail-out/` has a `*.json` file. The service processes every instance's spool and exits.
+- Rate state and a metadata-only log (`from`, `to`, characters, result) are in `/var/lib/station-mail/`.
+
+Install, as root:
+
+```
+install -m 755 deploy/station-maild /usr/local/libexec/station-maild
+install -m 644 deploy/station-mail.service deploy/station-mail@.path /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now station-mail@mara.path station-mail@gemini.path
+```
+
+Undo: `systemctl disable --now station-mail@NAME.path` for each instance, then remove the three files. Undelivered mail stays in the senders' `mail-out/`.
+
 ## Checks after steps 1–7
 
 ```bash

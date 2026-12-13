@@ -1,0 +1,224 @@
+#!/usr/bin/python3 -I
+"""Deliver local agent mail between Station instances on this machine.
+
+Started by station-mail@NAME.path whenever /home/NAME/.station/mail-out is not empty (see
+deploy/README.md). Runs as root but never reads or writes an instance home as root: each
+access happens in a child process that has dropped to that instance's uid, so a planted
+symlink cannot make it touch anything the instance could not touch itself. Standard library
+only; never imports code from an instance home (the AI may edit its own Station code).
+
+A message becomes an `agent-mail` event in the recipient's inbox (it does not wake it). A
+refused message comes back to the sender as an `agent-mail-bounce` event. Every file put in
+mail-out is consumed. The log keeps metadata only, never the text.
+"""
+
+from __future__ import annotations
+
+import glob
+import json
+import os
+import pwd
+import shutil
+import stat
+import sys
+import time
+import uuid
+
+UNITS = "/etc/systemd/system"
+STATE = os.environ.get("STATE_DIRECTORY", "/var/lib/station-mail")
+OUTBOX = ".station/mail-out"
+INBOX = ".station/inbox"
+NAME_FILE = ".station/state/state.json"
+MAX_CHARS = 8000
+MAX_FILE = 64 * 1024
+PER_HOUR = 20  # delivered messages per sender per rolling hour
+MAX_NAME = 60
+MIN_UID = 1000  # instances are ordinary users
+
+
+def instances(units: str = UNITS, lookup=pwd.getpwnam) -> dict:
+    found = {}
+    for f in sorted(glob.glob(f"{units}/station-*.slice")):
+        name = os.path.basename(f)[len("station-"):-len(".slice")]
+        try:
+            pw = lookup(name)
+        except KeyError:
+            continue
+        if pw.pw_uid >= MIN_UID and pw.pw_dir.rstrip("/").endswith(f"/{name}"):
+            found[name] = pw
+    return found
+
+
+def as_user(pw, fn, *args):
+    """Run fn(*args) in a child with pw's uid, gid and home as cwd; return its JSON result."""
+    r, w = os.pipe()
+    pid = os.fork()
+    if pid == 0:  # child
+        code = 0
+        try:
+            os.close(r)
+            if (pw.pw_uid, pw.pw_gid) != (os.getuid(), os.getgid()):
+                os.setgroups([])
+                os.setgid(pw.pw_gid)
+                os.setuid(pw.pw_uid)
+            os.umask(0o077)
+            os.chdir(pw.pw_dir)
+            out = fn(*args)
+        except BaseException as e:  # noqa: BLE001 - report, never raise into the parent's code
+            out, code = {"error": f"{type(e).__name__}: {e}"[:300]}, 1
+        with os.fdopen(w, "w") as f:
+            json.dump(out, f)
+        os._exit(code)
+    os.close(w)
+    with os.fdopen(r) as f:
+        data = f.read()
+    os.waitpid(pid, 0)
+    try:
+        return json.loads(data)
+    except ValueError:
+        return {"error": "child returned nothing"}
+
+
+# ---- these run inside an instance's home, as that instance ----
+
+def _read_nofollow(path: str, limit: int) -> bytes | None:
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > limit:
+            return None
+        return os.read(fd, limit + 1)
+    finally:
+        os.close(fd)
+
+
+def take_outgoing() -> dict:
+    """Consume everything in mail-out. Returns the sender's name and the parsed messages."""
+    display = ""
+    raw = _read_nofollow(NAME_FILE, 1_000_000)
+    if raw:
+        try:
+            display = str(json.loads(raw).get("name") or "")
+        except (ValueError, AttributeError):
+            pass
+    mail, bad = [], []
+    try:
+        entries = sorted(os.listdir(OUTBOX))
+    except OSError:
+        entries = []
+    for entry in entries:
+        path = os.path.join(OUTBOX, entry)
+        raw = _read_nofollow(path, MAX_FILE)
+        try:
+            st = os.lstat(path)
+            if stat.S_ISDIR(st.st_mode):
+                shutil.rmtree(path)
+            else:
+                os.unlink(path)
+        except OSError:
+            pass
+        try:
+            m = json.loads(raw) if raw is not None else None
+        except ValueError:
+            m = None
+        if isinstance(m, dict):
+            mail.append({"to": m.get("to"), "text": m.get("text")})
+        else:
+            bad.append(entry[:80])
+    return {"display": display, "mail": mail, "bad": bad}
+
+
+def put_events(events: list) -> dict:
+    os.makedirs(INBOX, mode=0o700, exist_ok=True)
+    for e in events:
+        name = f"{time.time_ns()}-{uuid.uuid4().hex[:6]}"
+        tmp = os.path.join(INBOX, f".{name}.tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "w") as f:
+            json.dump({"ts": time.time(), **e}, f, ensure_ascii=False)
+        os.replace(tmp, os.path.join(INBOX, f"{name}.json"))
+    return {"ok": len(events)}
+
+
+# ---- root side ----
+
+def _clean_name(s) -> str:
+    s = " ".join(str(s or "").split())
+    return s[:MAX_NAME]
+
+
+def _load(path: str, default):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+
+
+def run(units: str = UNITS, state: str = STATE, lookup=pwd.getpwnam, now=time.time) -> int:
+    inst = instances(units, lookup)
+    os.makedirs(state, mode=0o700, exist_ok=True)
+    rate_path, log_path = os.path.join(state, "rate.json"), os.path.join(state, "log.jsonl")
+    rate = _load(rate_path, {})
+    log = []
+    for sender, pw in inst.items():
+        got = as_user(pw, take_outgoing)
+        if "error" in got:
+            log.append({"from": sender, "result": "read failed", "error": got["error"]})
+            continue
+        if not got["mail"] and not got["bad"]:
+            continue
+        display = _clean_name(got["display"])
+        label = f"{display} (local agent {sender})" if display else f"local agent {sender}"
+        bounces = [{"type": "agent-mail-bounce", "source": "station",
+                    "text": f"A file in mail-out was not a message and was removed: {b}"} for b in got["bad"]]
+        for m in got["mail"]:
+            to, text = m["to"], m["text"]
+            window = [t for t in rate.get(sender, []) if t > now() - 3600]
+            if not isinstance(to, str) or to not in inst:
+                reason = f"no local agent named {str(to)[:40]!r}"
+            elif to == sender:
+                reason = "you cannot mail yourself"
+            elif not isinstance(text, str) or not text.strip():
+                reason = "the message was empty"
+            elif len(text) > MAX_CHARS:
+                reason = f"too long ({len(text)} characters, at most {MAX_CHARS})"
+            elif len(window) >= PER_HOUR:
+                reason = f"rate limit: at most {PER_HOUR} messages an hour"
+            else:
+                reason = None
+            if reason is None:
+                res = as_user(inst[to], put_events, [{"type": "agent-mail", "source": label, "text": text}])
+                if "error" in res:
+                    reason = "the recipient's inbox could not be written"
+                    log.append({"from": sender, "to": to, "chars": len(text), "result": "write failed",
+                                "error": res["error"]})
+                else:
+                    rate[sender] = window + [now()]
+                    log.append({"from": sender, "to": to, "chars": len(text), "result": "delivered"})
+                    continue
+            else:
+                log.append({"from": sender, "to": str(to)[:40], "result": "refused", "reason": reason})
+            start = text[:200] if isinstance(text, str) else ""
+            bounces.append({"type": "agent-mail-bounce", "source": "station",
+                            "text": f"Your mail to {str(to)[:40]} was not delivered: {reason}. It began: {start}"})
+        if bounces:
+            as_user(pw, put_events, bounces)
+    tmp = rate_path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump({k: [t for t in v if t > now() - 3600] for k, v in rate.items()}, f)
+    os.replace(tmp, rate_path)
+    if log:
+        with open(log_path, "a") as f:
+            for row in log:
+                f.write(json.dumps({"ts": round(now(), 3), **row}) + "\n")
+    return 0
+
+
+if __name__ == "__main__":
+    if os.getuid() != 0:
+        sys.exit("station-maild: run as root (station-mail.service)")
+    sys.exit(run())

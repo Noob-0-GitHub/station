@@ -1,4 +1,4 @@
-"""Command line: station init|run|say|event|outbox|status|errors|check."""
+"""Command line: station init|run|say|mail|event|outbox|status|errors|check."""
 
 from __future__ import annotations
 
@@ -426,6 +426,10 @@ def main(argv=None) -> int:
     say.add_argument("text", nargs="?", default="")
     say.add_argument("--wake", action="store_true",
                      help="wake the AI at once if it is asleep (hooks are skipped); the text may be empty")
+    ml = sub.add_parser("mail", help="send a message to another Station agent on this machine (no wake)")
+    ml.add_argument("to", nargs="?", help="the agent's instance name, as listed by --peers")
+    ml.add_argument("text", nargs="?", help="the message; '-' reads stdin")
+    ml.add_argument("--peers", action="store_true", help="list the other agents on this machine")
     ev = sub.add_parser("event")
     ev.add_argument("--type", required=True)
     ev.add_argument("--source", default="system")
@@ -533,6 +537,21 @@ def main(argv=None) -> int:
         if args.wake:
             from .loop import WAKE_EVENT
             inbox.put(WAKE_EVENT, "station", "Wake-up requested (`station say --wake`).")
+        return 0
+    if args.cmd == "mail":
+        from . import mail
+
+        known = mail.peers()
+        if args.peers:
+            print("\n".join(known) if known else "no other agents on this machine")
+            return 0
+        text = sys.stdin.read() if args.text == "-" else (args.text or "")
+        try:
+            mail.send(root, args.to, text, known)
+        except ValueError as e:
+            print(f"station mail: {e}", file=sys.stderr)
+            return 2
+        print(f"queued for {args.to}; it arrives in their inbox and does not wake them")
         return 0
     if args.cmd == "event":
         Inbox(root / "inbox").put(args.type, args.source, args.text)
