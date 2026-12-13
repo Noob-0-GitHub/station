@@ -24,11 +24,14 @@ assert "--sandbox" in sys.argv
 assert "GEMINI_API_KEY" not in os.environ
 assert Path(os.environ["HOME"]) == Path.cwd()
 assert json.loads(sys.argv[sys.argv.index("--json-schema") + 1])["type"] == "object"
+agent = next((s.split("=", 1)[1] for s in sys.argv if s.startswith("--agent=")), None)
+if agent:
+    assert "excludeDefaultComponents: true" in Path(".agents/agents", agent + ".md").read_text()
 resume = next((s.split("=", 1)[1] for s in sys.argv if s.startswith("--conversation=")), None)
 frame = json.loads(sys.stdin.readline())
 assert frame["event"] == "user"
 with open("calls.jsonl", "a") as f:
-    f.write(json.dumps({"resume": resume, "prompt": frame["message"]["content"]}) + "\n")
+    f.write(json.dumps({"resume": resume, "agent": agent, "prompt": frame["message"]["content"]}) + "\n")
 steps = json.loads(Path("script.json").read_text())
 step_frames = json.loads(Path("frames.json").read_text()) if Path("frames.json").exists() else []
 step = steps.pop(0)
@@ -194,3 +197,25 @@ def test_failed_handoff_keeps_the_old_conversation(fake_instance):
     assert Life(root, echo=lambda *_: None).run(max_calls=3) == "max_calls"
     assert [c["resume"] for c in read_calls(home)] == [None, CID, CID, CID]
     assert '"agy_summary_failed"' in (root / "state" / "log.jsonl").read_text()
+
+
+def test_custom_agent_replaces_default_prompt_and_old_conversations_rotate(fake_instance):
+    root, home = fake_instance
+    (home / "script.json").write_text(json.dumps([result("register", name="Nia Xu"), result("continue")]))
+    assert Life(root, echo=lambda *_: None).run(max_calls=2) == "max_calls"
+    calls = read_calls(home)
+    assert {c["agent"] for c in calls} == {"station"}
+    assert all("You live in Station" not in c["prompt"] for c in calls)  # in the agent file instead
+    assert "You live in Station" in (home / ".agents" / "agents" / "station.md").read_text()
+    # a conversation begun under agy's default agent is summarized under it, then continued fresh
+    state = json.loads((root / "state" / "state.json").read_text())
+    state["threads"]["main"]["agy"].pop("agent")
+    (root / "state" / "state.json").write_text(json.dumps(state))
+    (home / "script.json").write_text(json.dumps([summary(), result("continue", NEW)]))
+    assert Life(root, echo=lambda *_: None).run(max_calls=1) == "max_calls"
+    summarize, fresh = read_calls(home)[2:]
+    assert summarize["agent"] is None and summarize["resume"] == CID
+    assert fresh["agent"] == "station" and fresh["resume"] is None and "PLUM-4471" in fresh["prompt"]
+    state = json.loads((root / "state" / "state.json").read_text())
+    assert state["threads"]["main"]["agy"]["agent"] == "station"
+    assert state["threads"]["main"]["context"] == state["threads"]["main"]["agy"]["context"]

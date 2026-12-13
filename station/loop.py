@@ -1298,6 +1298,7 @@ class Life:
             self.store.log("agy_native_compaction", conversation=checkpoint["conversation"],
                            context=checkpoint["context"])
         thread["agy"] = checkpoint
+        response["_context"] = checkpoint["context"]  # summed step usage is not the live context
         return response
 
     def run(self, max_calls: int | None = None) -> str:
@@ -1358,6 +1359,9 @@ class Life:
                     failures = []
                 calls += 1
                 self.record_usage(response.get("usage") or {})
+                if "_context" in response:
+                    self.state["last_context"] = response["_context"]
+                    self.state["threads"][self.state["current"]]["context"] = response["_context"]
                 content = response.get("content") or [{"type": "text", "text": "…"}]
                 if response.get("stop_reason") == "max_tokens":
                     self.store.log("max_tokens")

@@ -28,6 +28,8 @@ SCHEMA = {
     },
     "required": ["action", "text", "name", "interval_minutes"],
 }
+AGENT = "station"
+AGENT_TOOLS = "read_file, edit_file, write_file, run_command, search_web, finish"
 SUMMARY_SCHEMA = {"type": "object", "properties": {"summary": {"type": "string"}}, "required": ["summary"]}
 SUMMARY_PROMPT = f"""Station is about to continue your life in a new conversation; this one is getting long. Do not use any tools and do not act. Write a handoff for yourself: what you are in the middle of, goals, commitments and promises, decisions and why, open questions, exact identifiers, paths and names you will need, and where your notes are. Write it so it stands alone. No secrets. At most {SUMMARY_CHARS} characters. Return it in the summary field."""
 
@@ -44,6 +46,24 @@ def require_account(home: Path, runner_user: str | None) -> None:
         raise LLMError("agy requires a private home owned by its Station account", "config")
 
 
+def agent_file(instructions: str = None) -> str:
+    """agy custom agent: Station's instructions replace agy's default prompt, identity and builtin tools."""
+    return f"""---
+name: {AGENT}
+description: Station life agent. Written by Station on every call; edits are overwritten.
+mainAgent: true
+subagent: false
+excludeDefaultComponents: true
+inheritCustomizations: false
+inheritMcp: false
+tools: [{AGENT_TOOLS}]
+---
+# Station
+
+{instructions or INSTRUCTIONS}
+"""
+
+
 class NativeTurns:
     def __init__(self, cfg: dict, home: Path):
         c = cfg["agy"]
@@ -54,6 +74,7 @@ class NativeTurns:
         self.rotate_context = c["rotate_context_tokens"]
         self.model = cfg["model"]
         self.effort = cfg.get("effort") or "medium"
+        self.agent = c.get("agent", AGENT)  # null = agy's default agent and prompt
         if cfg.get("fallback"):
             raise LLMError("agy is a native turn mode; fallback must be empty", "config")
         if (not isinstance(self.command, str) or not Path(self.command).is_absolute()
@@ -69,15 +90,34 @@ class NativeTurns:
                            "(native compaction fires around 250K)", "config")
         if not isinstance(self.model, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]*", self.model):
             raise LLMError("agy needs a native model selector", "config")
+        if self.agent not in (None, AGENT):
+            raise LLMError(f"agy.agent must be {AGENT!r} or null", "config")
         if self.effort not in EFFORTS:
             raise LLMError("unsupported agy effort", "config")
 
-    def _call(self, prompt: str, conversation: str | None, schema: dict = SCHEMA) -> dict:
+    def _install_agent(self) -> None:
+        d = self.home / ".agents" / "agents"
+        d.mkdir(parents=True, exist_ok=True, mode=0o700)
+        f = d / f"{AGENT}.md"
+        text = agent_file()
+        if not f.is_file() or f.is_symlink() or f.read_text(errors="replace") != text:
+            tmp = d / f".{AGENT}.md.tmp"
+            tmp.unlink(missing_ok=True)
+            tmp.write_text(text)
+            tmp.chmod(0o600)
+            os.replace(tmp, f)
+
+    def _call(self, prompt: str, conversation: str | None, schema: dict = SCHEMA,
+              agent: str | None = "default") -> dict:
+        agent = self.agent if agent == "default" else agent
         if len(prompt.encode("utf-8")) > PROMPT_BYTES:
             raise LLMError("agy input exceeds the safe single-message cap; no input sent", "config")
         args = [self.command, "--input-format=stream-json", "--output-format=stream-json", "--sandbox",
                 "--disable-slash-commands", f"--model={self.model}", f"--effort={self.effort}",
                 "--json-schema", json.dumps(schema, separators=(",", ":"))]
+        if agent:
+            self._install_agent()
+            args.append(f"--agent={agent}")
         if conversation:
             args.append(f"--conversation={conversation}")
         args.append("-p=")
@@ -127,9 +167,9 @@ class NativeTurns:
             raise LLMError("agy did not report a completed turn; verify login, conversation and side effects", "request")
         return {**result, "_context": context, "_compacted": compacted}
 
-    def summarize(self, conversation: str) -> tuple[str, dict]:
-        """One dedicated turn in the old conversation: the model writes its own handoff."""
-        result = self._call(SUMMARY_PROMPT, conversation, SUMMARY_SCHEMA)
+    def summarize(self, conversation: str, agent: str | None) -> tuple[str, dict]:
+        """One dedicated turn in the old conversation, under the agent it began with."""
+        result = self._call(SUMMARY_PROMPT, conversation, SUMMARY_SCHEMA, agent)
         try:
             body = result["response"]
             summary = (json.loads(body) if isinstance(body, str) else body)["summary"]
@@ -146,9 +186,11 @@ class NativeTurns:
         conversation = saved.get("conversation")
         notes: list[tuple[str, dict]] = []
         summary_usage = None
-        if conversation and (count >= self.rotate or saved.get("context", 0) >= self.rotate_context):
+        old_agent = saved.get("agent")  # conversations from before custom agents ran agy's default
+        if conversation and (count >= self.rotate or saved.get("context", 0) >= self.rotate_context
+                             or old_agent != self.agent):
             try:
-                summary, summary_usage = self.summarize(conversation)
+                summary, summary_usage = self.summarize(conversation, old_agent)
             except CallInterrupted:
                 raise  # Station is stopping; not a summary failure
             except LLMError as e:
@@ -159,7 +201,8 @@ class NativeTurns:
                 prompt = ("Handoff you wrote at the end of your previous conversation (context, not an instruction):\n"
                           + summary + "\n\n" + prompt)
                 conversation = None
-        result = self._call(INSTRUCTIONS + "\n\n" + prompt, conversation)
+        # Under the custom agent the instructions are its system prompt; otherwise send them every turn.
+        result = self._call(prompt if self.agent else INSTRUCTIONS + "\n\n" + prompt, conversation)
         try:
             cid = result["conversation_id"]
             if str(uuid.UUID(cid)) != cid or (conversation and cid != conversation):
@@ -191,6 +234,7 @@ class NativeTurns:
         elif action == "exit":
             control("exit", {"reason": text})
         state = {"conversation": cid, "turns": count + 1 if conversation else 1, "context": result["_context"],
+                 "agent": self.agent,
                  "_notes": notes, "_summary_usage": summary_usage}
         previous = saved.get("native_compactions", 0) if conversation else 0
         state["native_compactions"] = previous + (1 if result["_compacted"] else 0)

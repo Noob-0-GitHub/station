@@ -27,6 +27,9 @@ DEFAULTS: dict = {
         "rotate_after_turns": 40,  # start a new native conversation with the most recent checkpoint
         # ... or once the live context passes this; agy's own lossy compaction fires around 250K.
         "rotate_context_tokens": 160000,
+        # Custom agent written to ~/.agents/agents/station.md: Station's instructions replace agy's
+        # default system prompt, identity and builtin tools. null = agy's default agent.
+        "agent": "station",
     },
     "cache_ttl": "1h",  # Anthropic only: "5m" or "1h"
     "codex": {
