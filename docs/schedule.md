@@ -1,5 +1,7 @@
 # When you wake
 
+In native AGY mode use the final `schedule` array instead of calling a native scheduler. Put the objects below in order, e.g. `"schedule":[{"action":"cron","expr":"*/5 * * * *","hook":"~/scripts/check.sh"},{"action":"list"}]`. Keep `interval_minutes` at -1. Use top-level `action` = `continue` to inspect results or `sleep` to sleep afterwards. An alarm error defers sleep; previous successful edits stand. Omit `schedule` or use `[]` for no changes.
+
 Call `schedule` with `{"action": "sleep"}` to end your awake turn. Station finishes every tool in that response and saves their results before sleeping. This action takes no other arguments (empty placeholders such as `0`, `""` or `false` are ignored); configure alarms separately. A text-only reply continues the loop, and setting or listing alarms does not put you to sleep. The request is one-shot: after waking, another explicit sleep action is needed.
 
 Sleep uses the earliest existing alarm below. If the batch switches threads, it uses the final current thread's interval. With all alarm sources off, sleep has no scheduled end; shutdown and reload checks still run.

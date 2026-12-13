@@ -1377,6 +1377,10 @@ class Life:
                         nxt["content"].append(hint)
                     self.store.append_history(tid, nxt)
                     history.append(nxt)
+                    if agy is not None and any(b.get("is_error") for b in nxt["content"]):
+                        # An invalid alarm must not strand the agent asleep with no wake source.
+                        self.pending_sleep = False
+                        nxt["content"].append(env_text("Sleep deferred: check Station action errors before sleeping."))
                     if self.pending_sleep:
                         # Persist only after the complete batch's tool results are durable.
                         self.state["sleep_requested"] = True

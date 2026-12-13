@@ -263,6 +263,8 @@ Newest last. Quotes are Anthony's words, translated.
 
 - **2026-12-13 AGY custom agent.** agy's default agent adds its own identity ("You are Antigravity..."), coding guidelines, builtin skills and tools (swarm, schedule, workflows). Station now writes `~/.agents/agents/station.md` with `excludeDefaultComponents: true` and runs `--agent=station`: Station's instructions become the system prompt and only read/edit/write/run_command/search_web/finish remain. Measured: base input 9.3K -> 2.4K tokens per call; structured output and `--conversation` resume work. A conversation begun under the default agent is summarized and continued fresh. agy's safety guidelines may remain.
 
+- **2026-12-13 Native alarm parity.** Anthony: "Complete it, deploy, then audit again." Native turns now pass ordered alarm operations through the existing Station scheduler before sleep. The agent chooses its own hooks. A failed action defers sleep, without replaying earlier operations.
+
 ## 14. Open questions and plan
 
 Plan (each stage is committed when done; P5 and P7 change the system and wait for a dry run):

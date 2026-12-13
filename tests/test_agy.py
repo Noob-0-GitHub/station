@@ -219,3 +219,45 @@ def test_custom_agent_replaces_default_prompt_and_old_conversations_rotate(fake_
     state = json.loads((root / "state" / "state.json").read_text())
     assert state["threads"]["main"]["agy"]["agent"] == "station"
     assert state["threads"]["main"]["context"] == state["threads"]["main"]["agy"]["context"]
+
+def test_native_alarm_roundtrip(fake_instance):
+    root, home = fake_instance
+    def turn(*ops):
+        r = result("continue")
+        r["response"] = json.dumps(dict(json.loads(r["response"]), schedule=list(ops)))
+        return r
+    script = [result("register", name="Nia Xu"),
+              turn(dict(action="cron", expr="*/5 * * * *", hook="exit 0", note="mail"),
+                   dict(action="interval", minutes=15, once=True, hook="exit 1"), dict(action="list")),
+              summary(), turn(dict(action="remove", id=1))]
+    (home / "script.json").write_text(json.dumps(script))
+    life = Life(root, echo=lambda *_: None)
+    assert life.run(max_calls=3) == "max_calls"
+    prompt = read_calls(home)[-1]["prompt"]
+    assert "cron #1 */5 * * * *" in prompt and "mail" in prompt and "exit 0" in prompt
+    assert "every 15 min, once" in prompt and "exit 1" in prompt
+    assert life.store.load_state()["schedule"]["cron"] == []
+
+@pytest.mark.parametrize("mode", ["hook", "invalid"])
+def test_native_sleep_with_alarm(fake_instance, mode):
+    root, home = fake_instance
+    config = root / "station.yaml"
+    config.write_text(config.read_text().replace("default_minutes: 0", "default_minutes: 0, min_minutes: 0.001"))
+    sleep = result("sleep")
+    alarm = {"action": "interval", "minutes": 0.002,
+             "hook": "echo $CTX_WAKE >> checks; test $(wc -l < checks) -eq 1"}
+    if mode == "invalid":
+        alarm = {"action": "cron", "expr": "bad"}
+    sleep["response"] = json.dumps(dict(json.loads(sleep["response"]), schedule=[alarm]))
+    (home / "script.json").write_text(json.dumps([result("register", name="Test"), sleep, summary(), result("continue", NEW)]))
+    life = Life(root, echo=lambda *_: None)
+    timer = threading.Timer(5, lambda: setattr(life, "stopping", True))
+    timer.start()
+    try:
+        assert life.run(max_calls=3) == "max_calls"
+    finally:
+        timer.cancel()
+    if mode == "hook":
+        assert (home / "checks").read_text().splitlines() == ["interval", "interval"]
+    else:
+        assert "Sleep deferred" in read_calls(home)[-1]["prompt"]
