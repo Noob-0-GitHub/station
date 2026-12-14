@@ -1,6 +1,6 @@
 """Tool definitions shown to the model. Longer how-tos live in skills and docs."""
 
-ONBOARDING_TOOLS = [
+ONBOARDING_TOOLS: list[dict] = [
     {
         "name": "register",
         "description": "Agree to the Station terms of use and register an account.",
@@ -26,7 +26,7 @@ ONBOARDING_TOOLS = [
     },
 ]
 
-LIFE_TOOLS = [
+LIFE_TOOLS: list[dict] = [
     {
         "name": "bash",
         "description": "Run a bash command in your home directory; returns the exit code and output. "

@@ -123,6 +123,9 @@ def status_text(root: Path, store) -> str:
         running = f"running (heartbeat {int(age)} s ago)"
     else:
         running = f"not running (last heartbeat {now_text(now - age)})"
+    guarded = state.get("agy_in_flight")
+    if guarded and not state.get("running"):
+        running = "blocked (agy_in_flight); inspect side effects before recovery, do not replay"
     lines = [f"Station: {running}"]
 
     from .router import thread_config, routes_for
@@ -147,7 +150,9 @@ def status_text(root: Path, store) -> str:
     lines.append(f"AI: {name}, {state.get('status')}; thread {tid} \"{thread.get('title', '')}\""
                  + (f", context {thread['context']:,} tokens" if thread.get("context") else ""))
     sleep = state.get("sleep")
-    if sleep:
+    if guarded:
+        lines.append("Doing: native turn not committed (agy_in_flight)")
+    elif sleep:
         nxt = sleep.get("next")
         lines.append("Doing: asleep" + (f", next wake {now_text(max(nxt, now))}" if nxt else ""))
     elif state.get("last_wake"):
@@ -165,6 +170,9 @@ def status_text(root: Path, store) -> str:
     calls, tokens = store.ledger.model_usage(clock.wall(clock.today(), 0, 0))
     lines.append("Credits: " + credit_text + f"; model today {calls} calls, {tokens:,} tokens")
 
+    if cfg["provider"] == "agy" and not cfg["prices"].get(cfg["model"]):
+        from .agy import UNPRICED
+        lines.append(UNPRICED)
     notices = Notices(root / "state").list(unread=True)
     if notices:
         lines.append(f"Notices unread: {len(notices)}")

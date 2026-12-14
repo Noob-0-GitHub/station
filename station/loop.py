@@ -605,6 +605,9 @@ class Life:
         name, args = block["name"], block.get("input") or {}
         if self.state["status"] == "unregistered":
             return self.onboarding_tool(name, args)
+        if name == "native":
+            from .native_controls import dispatch
+            return dispatch(self, args)
         self.echo(f"· {name:6} {str(args)[:200]}")
         if name == "bash":
             command = str(args.get("command", ""))
@@ -1270,12 +1273,23 @@ class Life:
         return NativeTurns(self.cfg, self.home)
 
     def _call_agy(self, agy, history: list[dict]) -> dict:
-        from .agy import PROVIDER, environment_prompt
+        from .agy import PROVIDER, UNPRICED, environment_prompt
 
         thread = self.state["threads"][self.state["current"]]
         registered = self.state["status"] == "registered"
         board = self.board.render(self.board_env(), **self.board_visibility()) if registered else None
-        prompt = environment_prompt(history, board)
+        if registered and self.state.pop("agy_reviewed", False):
+            # Cleared offline only after a human reviewed the native history and external effects.
+            # Keep the failed turn on disk, but do not feed its input to the CLI a second time.
+            prompt = ("<env>Resuming after a reviewed incomplete turn; do not replay the last input, "
+                      "commands or sends. Check actual state before taking any new action.</env>\n"
+                      + (board or ""))
+        else:
+            prompt = environment_prompt(history, board)
+        if registered:
+            prompt += f"\n<env>Station telegram policy: {agy.telegram}. No automatic replies.</env>"
+            if not self.cfg["prices"].get(self.cfg["model"]):
+                prompt += f"\n<env>{UNPRICED}</env>"
         self.last_route = {"provider": PROVIDER, "model": self.cfg["model"]}
         self.state["agy_in_flight"] = True
         self.store.save_state(self.state)
@@ -1375,12 +1389,12 @@ class Life:
                     hint = self.compress_hint() if agy is None else None
                     if hint:
                         nxt["content"].append(hint)
-                    self.store.append_history(tid, nxt)
-                    history.append(nxt)
-                    if agy is not None and any(b.get("is_error") for b in nxt["content"]):
+                    if agy is not None and self.pending_sleep and any(b.get("is_error") for b in nxt["content"]):
                         # An invalid alarm must not strand the agent asleep with no wake source.
                         self.pending_sleep = False
                         nxt["content"].append(env_text("Sleep deferred: check Station action errors before sleeping."))
+                    self.store.append_history(tid, nxt)
+                    history.append(nxt)
                     if self.pending_sleep:
                         # Persist only after the complete batch's tool results are durable.
                         self.state["sleep_requested"] = True

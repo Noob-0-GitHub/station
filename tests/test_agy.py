@@ -261,3 +261,171 @@ def test_native_sleep_with_alarm(fake_instance, mode):
         assert (home / "checks").read_text().splitlines() == ["interval", "interval"]
     else:
         assert "Sleep deferred" in read_calls(home)[-1]["prompt"]
+
+
+def test_incomplete_native_turn_reports_block_without_retry(fake_instance):
+    root, home = fake_instance
+    denied = result("continue")
+    denied["response"] = ""
+    (home / "script.json").write_text(json.dumps([result("register", name="Nia Xu"), denied]))
+    life = Life(root, echo=lambda *_: None)
+    assert life.run(max_calls=2) == "agy_blocked"
+    assert Life(root, echo=lambda *_: None).run(max_calls=1) == "agy_blocked"
+    assert len(read_calls(home)) == 2
+    status = cli.status_text(root, life.store)
+    assert "blocked" in status and "agy_in_flight" in status and "awake since" not in status
+    assert "final response" in status and "unpriced" in status
+    assert "telegram" in (home / ".agents/agents/station.md").read_text().lower()
+    assert "BypassSandbox" in (home / ".agents/agents/station.md").read_text()
+
+
+def station_turn(tool, args, cid=CID, action="continue"):
+    reply = result(action, cid)
+    op = {"tool": tool, "args_json": json.dumps(args)}
+    reply["response"] = json.dumps(dict(json.loads(reply["response"]), station=op))
+    return reply
+
+
+def native_script(root, home, turns, config="", summaries=0):
+    path = root / "station.yaml"
+    path.write_text(path.read_text().replace("rotate_after_turns: 2", "rotate_after_turns: 40" + config))
+    (home / "script.json").write_text(json.dumps([result("register", name="Nia Xu"), *turns]))
+    life = Life(root, echo=lambda *_: None)
+    assert life.run(max_calls=len(turns) + 1 - summaries) == "max_calls"
+    return life, read_calls(home)
+
+
+@pytest.mark.parametrize("mode", ["disabled", "collect", "send"])
+def test_scoped_telegram_no_shell_or_retry(fake_instance, mode):
+    root, home = fake_instance
+    (home / "bin").mkdir()
+    cli_path = home / "bin/telegram"
+    cli_path.write_text(f"#!{sys.executable}\n" + r"""
+import json, sys
+with open('attempts', 'a') as log:
+    log.write(json.dumps([sys.argv[1:], sys.stdin.read()]) + '\n')
+if 'send' in sys.argv:
+    print('private failure detail', file=sys.stderr)
+    sys.exit(1)
+print(json.dumps({'ok': True, 'result': {'collector': 'stopped'}}))
+""")
+    cli_path.chmod(0o700)
+    args = dict(action="send", chat=42, request_id="message-42", text="$(touch oops)")
+    life, calls = native_script(root, home, [
+        station_turn("telegram", {"action": "collect"}),
+        station_turn("telegram", dict(args, chat="42; touch oops")),
+        station_turn("telegram", args), result("continue")], f", telegram: {mode}")
+    path = home / "attempts"
+    attempts = [json.loads(s) for s in path.read_text().splitlines()] if path.exists() else []
+    assert not (home / "oops").exists()
+    assert "private failure detail" not in str(calls)
+    assert len(attempts) == {"disabled": 0, "collect": 1, "send": 2}[mode]
+    if mode != "disabled":
+        assert attempts[0][0] == ["collect", "--once"]
+        assert "collected" in calls[2]["prompt"]
+    if mode == "send":
+        assert attempts[1][1] == args["text"] and args["text"] not in attempts[1][0]
+        assert "message-42" in calls[-1]["prompt"] and "do not retry" in calls[-1]["prompt"]
+    else:
+        assert "disabled" in calls[-1]["prompt"]
+
+
+def test_station_controls_keep_focus_histories_and_views_separate(fake_instance):
+    root, home = fake_instance
+    life, calls = native_script(root, home, [
+        station_turn("todo", dict(action="add", text="Inspect Venus")),
+        station_turn("board", dict(action="hide", name="clock")),
+        station_turn("focus", dict(action="new", title="Astronomy", context="via main")),
+        station_turn("focus", dict(action="switch", id="main"), NEW),
+        station_turn("focus", dict(action="switch", id="t1")),
+        station_turn("focus", dict(action="close", context="report to parent"), NEW),
+        result("continue")])
+    assert "Inspect Venus" in calls[2]["prompt"]
+    assert "via main" in calls[4]["prompt"] and "report to parent" in calls[-1]["prompt"]
+    assert [c["resume"] for c in calls] == [None, CID, CID, CID, None, CID, NEW, CID]
+    state = life.store.load_state()
+    assert state["current"] == "main" and state["threads"]["t1"]["status"] == "closed"
+    assert state["threads"]["main"]["board_hidden"]["names"] == ["clock"]
+    assert "board_hidden" not in state["threads"]["t1"]
+
+
+def test_early_handoff_retries_only_summary_and_preserves_focus(fake_instance):
+    root, home = fake_instance
+    life, calls = native_script(root, home, [
+        station_turn("compress", {"focus": "observing log"}), "interrupted", result("continue"),
+        summary("CONTINUITY"), result("continue", NEW), result("continue", NEW)], summaries=2)
+    assert [c["resume"] for c in calls] == [None, CID, CID, CID, CID, None, NEW]
+    assert all("observing log" in calls[i]["prompt"] for i in [2, 4])
+    assert "CONTINUITY" in calls[5]["prompt"]
+    assert life.store.load_state()["threads"]["main"]["agy"]["turns"] == 2
+
+
+def test_reviewed_recovery_does_not_resubmit_previous_event(fake_instance):
+    root, home = fake_instance
+    (home / "script.json").write_text(json.dumps([result("register", name="Nia Xu"), "interrupted"]))
+    life = Life(root, echo=lambda *_: None)
+    assert life.run(max_calls=2) == "agy_blocked"
+    state = life.store.load_state()
+    assert state.pop("agy_in_flight") is True
+    state["agy_reviewed"] = True  # offline, explicit approval only
+    life.store.save_state(state)
+    (home / "script.json").write_text(json.dumps([result("continue")]))
+    assert Life(root, echo=lambda *_: None).run(max_calls=1) == "max_calls"
+    calls = read_calls(home)
+    assert "Welcome to Station, Nia Xu" in calls[1]["prompt"]
+    assert "Welcome to Station, Nia Xu" not in calls[2]["prompt"]
+    assert calls[2]["resume"] == CID and "do not replay" in calls[2]["prompt"]
+    assert not life.store.load_state().get("agy_reviewed")
+
+
+def test_bad_operations_return_errors_without_extra_authority(fake_instance):
+    root, home = fake_instance
+    malformed = station_turn("todo", {"action": "add", "text": "not allowed"})
+    malformed["response"] = json.dumps(dict(json.loads(malformed["response"]), schedule={}))
+    life, calls = native_script(root, home, [
+        station_turn("bash", {"command": "touch unexpected"}),
+        station_turn("focus", {"action": "new", "title": "x", "model": "unapproved"}),
+        malformed, result("continue")])
+    assert not (home / "unexpected").exists()
+    assert list(life.store.load_state()["threads"]) == ["main"]
+    assert "not allowed" not in calls[-1]["prompt"]
+    assert all("error:" in c["prompt"] for c in calls[2:])
+    assert not (root / "state/errors.jsonl").exists()
+
+
+def test_native_contract_tracks_standard_actions_and_fields():
+    from station.tools import LIFE_TOOLS, ONBOARDING_TOOLS
+    expected = {
+        "register": "name", "exit": "reason", "bash": "command timeout", "view": "path",
+        "schedule": "action minutes once expr note hook id",
+        "focus": "action title goal id provider model effort fallback inherit changes hide_boards hide_tags context",
+        "compress": "focus", "diary": "action text date", "todo": "action text id",
+        "board": "action name tag all text old new", "skill": "name file",
+        "web": "action query max_results urls", "memory": "action query kind since limit id text",
+    }
+    actions = {
+        "focus": "new switch close model view", "schedule": "interval cron remove list sleep",
+        "diary": "write read list", "todo": "add done drop list",
+        "board": "list read write patch delete hide show", "web": "search extract",
+        "memory": "search show add forget",
+    }
+    standard = {s["name"]: s["input_schema"]["properties"] for s in ONBOARDING_TOOLS + LIFE_TOOLS}
+    assert set(standard) == set(expected), "Review native support and update docs/native.md"
+    for name, fields in expected.items():
+        assert set(standard[name]) == set(fields.split()), name
+        assert set(standard[name].get("action", {}).get("enum", [])) == set(actions.get(name, "").split()), name
+    props = agy.SCHEMA["properties"]
+    alarm = props["schedule"]["items"]["properties"]
+    assert set(alarm) == set(standard["schedule"])
+    assert set(alarm["action"]["enum"]) | {"sleep"} == set(actions["schedule"].split())
+    assert set(props["action"]["enum"]) == {"register", "exit", "continue", "sleep"}
+    tools = set(props["station"]["properties"]["tool"]["enum"])
+    assert tools == (set(standard) - {"register", "exit", "bash", "view", "schedule"}) | {"telegram"}
+    assert {"run_command", "read_file", "finish"} <= set(agy.AGENT_TOOLS.split(", "))
+    manual = (Path(__file__).parents[1] / "docs/native.md").read_text()
+    assert all(f"`{tool}`" in manual for tool in standard)
+
+
+def test_native_reports_unpriced_usage_to_agent(fake_instance):
+    _, calls = native_script(*fake_instance, [result("continue")])
+    assert "AGY model unpriced: tokens counted" in calls[-1]["prompt"]
