@@ -267,6 +267,8 @@ Newest last. Quotes are Anthony's words, translated.
 
 - **2026-12-13 Native capability audit.** The initial adapter and its tests covered the same narrow happy path, missing existing Station actions. Review the ordinary tool catalog on every change, including action and field lists. Use one allowlisted Station request per registered native turn alongside the dedicated alarm protocol. Keep per-thread history and early handoffs, but not cross-provider model overrides. Distinguish unpriced usage from free usage. After an interrupted turn, require offline side-effect review; do not automatically replay inputs or send messages. Telegram delivery is a separate, default-off choice. See `docs/native.md`.
 
+- **2026-12-14 Per-instance terminal access.** Anthony requested full Bilibili access rather than a read-only bridge. Explicit `agy.execution: account` lets the native terminal operate as the unprivileged Unix user, with per-launch settings rather than a global change. The default stays sandboxed. The distinction affects all native commands, not just Bilibili. Keep the existing custom agent, host restrictions, Telegram policy and recovery guard.
+
 ## 14. Open questions and plan
 
 Plan (each stage is committed when done; P5 and P7 change the system and wait for a dry run):

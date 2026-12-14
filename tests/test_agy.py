@@ -20,7 +20,9 @@ import os
 from pathlib import Path
 import sys
 
-assert "--sandbox" in sys.argv
+flags = [a for a in sys.argv if a.startswith(("--mode=", "--sandbox", "--settings", "--dangerously-"))]
+if not Path("account-test").exists():
+    assert flags == ["--sandbox"]
 assert "GEMINI_API_KEY" not in os.environ
 assert Path(os.environ["HOME"]) == Path.cwd()
 assert json.loads(sys.argv[sys.argv.index("--json-schema") + 1])["type"] == "object"
@@ -31,7 +33,7 @@ resume = next((s.split("=", 1)[1] for s in sys.argv if s.startswith("--conversat
 frame = json.loads(sys.stdin.readline())
 assert frame["event"] == "user"
 with open("calls.jsonl", "a") as f:
-    f.write(json.dumps({"resume": resume, "agent": agent, "prompt": frame["message"]["content"]}) + "\n")
+    f.write(json.dumps({"resume": resume, "agent": agent, "flags": flags, "prompt": frame["message"]["content"]}) + "\n")
 steps = json.loads(Path("script.json").read_text())
 step_frames = json.loads(Path("frames.json").read_text()) if Path("frames.json").exists() else []
 step = steps.pop(0)
@@ -429,3 +431,41 @@ def test_native_contract_tracks_standard_actions_and_fields():
 def test_native_reports_unpriced_usage_to_agent(fake_instance):
     _, calls = native_script(*fake_instance, [result("continue")])
     assert "AGY model unpriced: tokens counted" in calls[-1]["prompt"]
+
+
+@pytest.mark.parametrize("mode", ["account", "sandbox", "typo", "true", "null"])
+def test_execution_mode_is_explicit_per_instance(fake_instance, mode):
+    root, home = fake_instance
+    config = root / "station.yaml"
+    config.write_text(config.read_text().replace("rotate_after_turns: 2", f"rotate_after_turns: 2, execution: {mode}"))
+    if mode not in ("account", "sandbox"):
+        assert cli.check(root) == 2
+        assert not (home / "calls.jsonl").exists()
+        return
+    if mode == "account":
+        (home / "account-test").touch()
+    script = [result("register", name="Nia Xu"), result("continue"), summary(), result("continue", NEW)]
+    (home / "script.json").write_text(json.dumps(script))
+    assert Life(root, echo=lambda *_: None).run(max_calls=3) == "max_calls"
+    calls = read_calls(home)
+    assert [c["resume"] for c in calls] == [None, CID, CID, None]
+    assert all(c["agent"] == "station" for c in calls)
+    for c in calls:
+        if mode == "account":
+            selector, settings = c["flags"]
+            assert selector == "--mode=accept-edits" and settings.startswith("--settings=")
+            assert json.loads(settings.split("=", 1)[1]) == {
+                "enableTerminalSandbox": False, "toolPermission": "always-proceed"}
+        else:
+            assert c["flags"] == ["--sandbox"]
+    instructions = (home / ".agents/agents/station.md").read_text()
+    assert ("under your Unix account" in instructions) == (mode == "account")
+    assert not (home / ".gemini/antigravity-cli/settings.json").exists()
+
+
+def test_account_mode_requires_custom_agent(fake_instance):
+    root, home = fake_instance
+    config = root / "station.yaml"
+    config.write_text(config.read_text().replace("rotate_after_turns: 2", "rotate_after_turns: 2, execution: account, agent: null"))
+    assert cli.check(root) == 2
+    assert not (home / "calls.jsonl").exists()

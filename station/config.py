@@ -30,6 +30,7 @@ DEFAULTS: dict = {
         # Custom agent written to ~/.agents/agents/station.md: Station's instructions replace agy's
         # default system prompt, identity and builtin tools. null = agy's default agent.
         "agent": "station",
+        "execution": "sandbox",  # account: unattended access as the dedicated Unix user
         "telegram": "disabled",  # opt-in: collect, or collect plus deliberate private text (send)
     },
     "cache_ttl": "1h",  # Anthropic only: "5m" or "1h"
