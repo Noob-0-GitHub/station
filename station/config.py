@@ -169,6 +169,7 @@ DEFAULTS: dict = {
         "reset": {"daily_at": "00:00", "weekly_day": "monday", "weekly_at": "00:00"},
         "warn_ratio": 0.9,  # the credits panel appears on the board from 90% of either allowance
         "limit_ratio": 2.0,  # a notice, then no model or paid API calls at 200% of either, until it resets
+        "exempt": [],  # providers recorded and shown but never warned about or paused, e.g. [agy]
         "factor": {},  # by provider (codex, anthropic, ...) or service (tavily, openai, ...); default 1
         # What is actually paid, as a fraction of list price (default 1). Subscriptions cost nothing per call.
         "paid": {"codex": 0.0, "claude-subscription-directsdk-experimental": 0.0, "agy": 0.0},

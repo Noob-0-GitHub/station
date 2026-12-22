@@ -1,0 +1,18 @@
+[Unit]
+Description=Sample Codex account quota for Station %i (no inference)
+After=network-online.target station-nft.service
+RequiresMountsFor=/home/%i
+[Service]
+Type=oneshot
+User=%i
+Group=%i
+WorkingDirectory=/home/%i
+Environment=HOME=/home/%i LANG=C.UTF-8 PATH=/home/%i/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/home/%i/bin/station credits --sample
+TimeoutStartSec=60
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/home/%i
+StandardOutput=null

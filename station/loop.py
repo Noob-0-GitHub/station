@@ -325,9 +325,9 @@ class Life:
         if not cfg['enabled']:
             return agy or None
         st = self.credit_status()
-        if max(v['ratio'] for v in st.values()) < cfg['warn_ratio']:
+        if max(v['limited'] for v in st.values()) < cfg['warn_ratio']:
             return agy or None
-        lines = [f"{k}: {credits_mod.pct(v['ratio'])} used, resets {now_text(v['reset'])}" for k, v in st.items()]
+        lines = [f"{k}: {credits_mod.pct(v['limited'])} used, resets {now_text(v['reset'])}" for k, v in st.items()]
         lines.append(f"At {credits_mod.pct(cfg['limit_ratio'])} of either, Station makes no model calls and no paid "
                      "API calls until it resets. `station credits` shows where they went.")
         return "\n".join(([agy] if agy else []) + lines)
@@ -339,10 +339,10 @@ class Life:
             return
         noticed = self.state.setdefault("credit_noticed", {})
         for kind, s in self.credit_status().items():
-            if s["ratio"] < cfg["limit_ratio"] or noticed.get(kind) == s["start"]:
+            if s["limited"] < cfg["limit_ratio"] or noticed.get(kind) == s["start"]:
                 continue
             noticed[kind] = s["start"]
-            text = (f"Credits: the {kind} allowance reached {credits_mod.pct(s['ratio'])} at {now_text()}. Station "
+            text = (f"Credits: the {kind} allowance reached {credits_mod.pct(s['limited'])} at {now_text()}. Station "
                     f"made no model calls and no paid API calls until it reset at {now_text(s['reset'])}.")
             self.notices.add(text, source="station", key=f"credits:{kind}", priority="high",
                              ttl=max(s["reset"] - time.time(), 0) + 86400)
@@ -355,7 +355,7 @@ class Life:
         if not cfg["enabled"] or self.state["status"] != "registered":
             return
         st = self.credit_status()
-        over = {k: v for k, v in st.items() if v["ratio"] >= cfg["limit_ratio"]}
+        over = {k: v for k, v in st.items() if v["limited"] >= cfg["limit_ratio"]}
         if not over:
             return
         self.check_credits()  # the limit may have been reached outside the loop (`station api`)

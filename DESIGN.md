@@ -336,3 +336,10 @@ Keep the subscription as a separate credit dimension. Snapshot both account pool
 ## 2026-12-21 — Activity recall and awake indexing
 
 Anthony: “Implement both phases together.” (translated). A tool-driven agent may never produce visible assistant prose. Keep ordinary visible-topic search; on stalled topics use two semantic slots from existing thread vectors and one local lexical slot. Do not force narration or inspect private reasoning. Index completed chat chunks between committed turns, not in the board renderer. Share the existing metering, storage, writer lock, source controls and sleep reconciliation. Keep both switches independently reversible. Offline temporal replay is a relevance proxy, not a live quality measurement. The Discord design discussion is out of scope.
+
+## 2026-12-21 — Codex quota history, record-only AGY credits, feelings
+
+- Codex factor is 20/435: about USD 100 a week at API list prices, estimated from one account over 2026-12-19 to 12-21, almost all GPT-6.3 Astra (range 86 to 112). An earlier window gave about 165. Anthony places a cut on 2026-12-18; no continuous readings confirm the date or size.
+- Anthony asked for Codex quota queries "like AGY" with hourly records of the weekly and five-hour quota. Station samples only the account its instance is signed in to (`codex_meter.py`, `station-codex-meter@.timer`). Model Check, a separate service, keeps hourly history for all its provider cards. Readings are informational and never pause anyone.
+- `credits.exempt` lists providers that are recorded but never pause. Maren uses `[agy]`: AGY has its own provider quota. Her OpenAI API use still counts.
+- Anthony wants to encourage them to express emotions, and (lower priority) to use the internet more. Both paragraphs are in `system.md` and in the AGY instructions.

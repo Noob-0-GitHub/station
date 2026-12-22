@@ -28,6 +28,10 @@ station credits --log 20   # the newest 20 entries
 station credits --json
 ```
 
+With provider `codex`, `station credits` also shows what is left of the ChatGPT account's five-hour and weekly quota, from an hourly reading; `--days 7` lists the readings (kept 90 days). It covers all use of that account, not only yours, and never pauses you. `--sample` takes a reading now, without a model call.
+
+Providers in `credits.exempt` are recorded and shown like any other, but do not count towards the 90% panel or the 200% pause.
+
 ## Paid APIs: `station api`
 
 Station holds the API keys and meters every call. When you need an API that no tool covers yet, call it through `station api` instead of using a key yourself:

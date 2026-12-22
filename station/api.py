@@ -74,7 +74,7 @@ def check_limit(cfg: dict, ledger) -> None:
         raise ApiError(str(e), kind="config") from None
     if not c["enabled"]:
         return
-    over = [k for k, s in credits_mod.status(ledger, c, time.time()).items() if s["ratio"] >= c["limit_ratio"]]
+    over = [k for k, s in credits_mod.status(ledger, c, time.time()).items() if s["limited"] >= c["limit_ratio"]]
     if over:
         raise ApiError(f"credit limit reached ({' and '.join(over)} at {c['limit_ratio']:.0%}); "
                        "paid API calls resume when the allowance resets (`station credits`)", kind="limit")

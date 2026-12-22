@@ -248,8 +248,15 @@ def credits_cmd(root: Path, args) -> int:
     if not 0 <= args.days <= 365 or (args.hourly and not 1 <= args.days <= 90):
         print('Use --days 1..365 (1..90 with --hourly).', file=sys.stderr)
         return 2
+    from . import codex_meter
+    if args.sample and config['provider'] == 'codex':
+        row = codex_meter.fetch(config)
+        codex_meter.record(root / 'state', time.time(), row)
+        print(f"Codex quota: {row['error']}" if row.get('error') else 'Codex quota recorded')
+        return 1 if row.get('error') else 0
     if args.sample:
         if config['provider'] != 'agy':
+            print('--sample needs provider agy or codex', file=sys.stderr)
             return 2
         from .agy_focus import fetch
         from types import SimpleNamespace
@@ -262,6 +269,9 @@ def credits_cmd(root: Path, args) -> int:
         if args.days:
             view.update(agy_meter.local_usage(ledger,now,args.days,args.hourly))
     extra = {'agy':view} if view is not None else {}
+    codex = codex_meter.report(root / 'state', now, args.days) if config['provider'] == 'codex' else None
+    if codex is not None:
+        extra['codex'] = codex
     st = credits_mod.status(ledger, cfg, now)
     services = {k: ledger.by_service(v["start"]) for k, v in st.items()}
     rows = ledger.rows(limit=args.log) if args.log else []
@@ -275,6 +285,9 @@ def credits_cmd(root: Path, args) -> int:
             print(line)
         for line in agy_meter.history_lines(view):
             print(line)
+    if codex is not None:
+        for line in codex_meter.lines(codex, now):
+            print(line)
     for kind, s in st.items():
         print(f"{kind}: {credits_mod.pct(s['ratio'])} used, resets {now_text(s['reset'])}")
         total = s["used"] or 1.0
@@ -284,6 +297,8 @@ def credits_cmd(root: Path, args) -> int:
                   f" ({v['credits'] / total:.0%} of the {kind} use; {v['calls']} calls{extra})")
     print(f"the credits panel shows from {credits_mod.pct(cfg['warn_ratio'])}; "
           f"no model or paid API calls from {credits_mod.pct(cfg['limit_ratio'])}")
+    if credits_mod.exempt(cfg):
+        print(f"recorded only, never warned about or paused: {', '.join(credits_mod.exempt(cfg))}")
     for r in rows:
         price = "unpriced" if r["list_usd"] is None else f"{r['credits']:.4f} credits"
         print(f"{now_text(r['ts'])}  {r['service']:<8} {(r['model'] or r['kind'] or ''):<24} {price}  {r['what'] or ''}")
@@ -487,8 +502,8 @@ def main(argv=None) -> int:
     ns.add_argument("--quiet", action="store_true",
                     help="print nothing; exit 1 if any notice matches, else 0 (a schedule hook: 0 skips the wake)")
     cr = sub.add_parser("credits", help="credits used this day and week, against the allowances")
-    cr.add_argument('--sample', action='store_true', help='snapshot AGY quota without inference')
-    cr.add_argument('--days', type=int, default=0, help='AGY account and local history (1..365)')
+    cr.add_argument('--sample', action='store_true', help='snapshot AGY or Codex account quota without inference')
+    cr.add_argument('--days', type=int, default=0, help='AGY or Codex quota history (1..365; Codex keeps 90)')
     cr.add_argument('--hourly', action='store_true', help='hourly local buckets and JSON quota (up to 90 days)')
     cr.add_argument("--json", action="store_true")
     cr.add_argument("--log", type=int, metavar="N", help="also list the newest N ledger rows")

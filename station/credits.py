@@ -90,8 +90,17 @@ def allowances(cfg: dict) -> dict[str, float]:
     return result
 
 
+def exempt(cfg: dict) -> tuple[str, ...]:
+    """Providers whose use is recorded and shown, but never warns or pauses (`credits.exempt`)."""
+    names = cfg.get("exempt") or []
+    if not isinstance(names, list) or not all(isinstance(n, str) and n for n in names):
+        raise ValueError("credits.exempt must be a list of provider names")
+    return tuple(names)
+
+
 def validate(cfg: dict) -> None:
     allowances(cfg)
+    exempt(cfg)
     reset_settings(cfg)
 
 
@@ -129,13 +138,19 @@ def paid(cfg: dict, key: str | None, list_usd: float | None) -> float | None:
 
 
 def status(ledger, cfg: dict, now: float) -> dict[str, dict]:
-    """Per period: used, allowance, ratio, start and reset times."""
+    """Per period: used, allowance, ratio, start and reset times.
+
+    `ratio` covers all use; `limited` leaves out exempt providers and drives warnings and pauses.
+    """
     allow = allowances(cfg)
+    skip = exempt(cfg)
     out = {}
     for k in PERIODS:
         start = period_start(k, now, cfg)
         used = ledger.total(start)
+        limited = ledger.total(start, skip) if skip else used
         out[k] = {"used": used, "allowance": allow[k], "ratio": used / allow[k] if allow[k] else 0.0,
+                  "limited": limited / allow[k] if allow[k] else 0.0,
                   "start": start, "reset": next_reset(k, now, cfg)}
     return out
 

@@ -1,0 +1,7 @@
+[Unit]
+Description=Hourly Codex account quota for Station %i
+[Timer]
+OnCalendar=hourly
+AccuracySec=1s
+[Install]
+WantedBy=timers.target

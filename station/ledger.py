@@ -85,9 +85,13 @@ class Ledger:
                 db.execute(f"INSERT INTO spend ({', '.join(r)}) VALUES ({', '.join('?' * len(r))})", list(r.values()))
         return len(rows)
 
-    def total(self, since: float) -> float:
+    def total(self, since: float, exclude: tuple[str, ...] = ()) -> float:
+        """Credits since `since`, leaving out the providers in `exclude`."""
+        sql = "SELECT COALESCE(SUM(credits), 0) FROM spend WHERE ts >= ?"
+        if exclude:
+            sql += f" AND (provider IS NULL OR provider NOT IN ({', '.join('?' * len(exclude))}))"
         with closing(self._connect()) as db:
-            return db.execute("SELECT COALESCE(SUM(credits), 0) FROM spend WHERE ts >= ?", (since,)).fetchone()[0]
+            return db.execute(sql, (since, *exclude)).fetchone()[0]
 
     def by_service(self, since: float) -> dict[str, dict]:
         """{service: {credits, calls, unpriced}} since `since`, largest first."""

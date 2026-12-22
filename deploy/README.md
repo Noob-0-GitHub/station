@@ -260,3 +260,7 @@ Reserve `lounge` for local group mail. Install a root-owned mode 0600 JSON array
 ### Optional AGY subscription meter
 
 Install `station-agy-meter@.service` and `.timer` in `/etc/systemd/system/` for AGY instances only. Reload systemd and enable `station-agy-meter@gemini.timer` on the approved account. The oneshot runs the instance CLI, every quarter hour, including while Station sleeps. Verify its result, `station credits --json`, the sample timestamp and the next timer firing. No prompt, output, credential or raw usage response is stored in the quota DB. Stop and disable the timer before reverting the matching CLI. Preserve `state/agy-quota.db` and existing ledgers on rollback.
+
+### Optional Codex account meter
+
+For instances with provider `codex`, install `station-codex-meter@.service` and `.timer` in `/etc/systemd/system/`, reload systemd and enable `station-codex-meter@NAME.timer`. It takes an hourly usage reading with the instance's own token and makes no model call.
