@@ -20,7 +20,7 @@ Only Standard-equivalent token prices are covered here. OpenAI lists separate Ba
 
 `Codex.call` subtracts cached tokens from total input to produce fresh input, reports cache reads separately, and currently reports zero cache-creation tokens. `Life.record_usage` looks up the actual responding route's model, computes list USD, and multiplies by the provider's configured factor. The same price rows are also available to `station api`'s OpenAI token-usage accounting.
 
-The production Codex factor was already configured to `20/245` under Anthony's USD-normalized budget convention. It remains a subscription-budget assumption, not an OpenAI capacity guarantee. This change does not change provider factors, daily/weekly budgets, selected models, fallbacks, authentication or existing ledger rows.
+(Factor updated on 2026-12-21; see "Subscription factors" below.) The production Codex factor was already configured to `20/245` under Anthony's USD-normalized budget convention. It remains a subscription-budget assumption, not an OpenAI capacity guarantee. This change does not change provider factors, daily/weekly budgets, selected models, fallbacks, authentication or existing ledger rows.
 
 OpenAI's pricing page lists cache writes with 30-minute and 12-hour retention.[1] Do not encode those as Anthropic's existing `cache_write_5m` / `cache_write_1h` fields. No OpenAI cache-write price is claimed to have been accounted for by the current Codex usage path. If that usage shape changes, add retention-aware accounting and tests rather than charging a guessed retention rate.
 
@@ -56,3 +56,33 @@ Previously passing tests were not rerun. No real model, credential refresh, prov
 Checked on 2026-11-04 against the `gpt-image-2.5-flare` model page. Standard rates, USD per million tokens: text input 5 (cached 1.25), image input 8 (cached 2), image output 30. Text output is not billed. Snapshot `gpt-image-2.5-flare-2026-09-08` maps to the base name.
 
 `api.openai_cost` prices image-model usage by token kind when `input_tokens_details.image_tokens` is present: text input at `input`, image input at `image_input`, cached image input at `image_cache_read` when `cached_tokens_details.image_tokens` is reported (otherwise cached tokens count as cached text), and `output_tokens` at `output`. A model without an `image_input` rate stays unpriced instead of charging image tokens as text. Existing ledger rows are not recalculated.
+
+## December additions
+
+Checked on 2026-12-21 against the individual model pages. Standard rates, USD per million tokens, input / cached input / output:
+
+- `gpt-4.1-mini`: 0.40 / 0.10 / 1.60.
+- `gpt-5.4-mini`: 0.75 / 0.075 / 4.50.
+- `gpt-5.4-nano`: 0.20 / 0.02 / 1.25.
+- `gpt-5.5` and `gpt-5.6-sol`: 5 / 0.50 / 30; above 272,000 input tokens the whole request costs 2x input and 1.5x output.
+- `claude-opus-5-6`: 4 / 0.20 / 20, 5-minute write 5, 1-hour write 8 (same as Opus 5.5).
+
+The Opus 5.5 cached-input default was 0.40 and is corrected to 0.20. Past Opus 5.5 rows used the CLI's own list price and were not affected. The CLI did not report a list price for Opus 5.6 on its first day, so those calls were recorded unpriced.
+
+`gpt-5.6-sol` also charges for cache writes (1.25x or 2.5x input by lifetime); `api.openai_cost` still bills them as plain input. Existing ledger rows are not recalculated.
+
+Sources: https://developers.openai.com/api/docs/models/<model> and https://platform.claude.com/docs/en/models/opus-5-6/overview
+
+- `gemini-4-neon`: 3 / 0.15 / 15 and `gemini-4-hydrogen`: 1.50 / 0.075 / 7.50, for every agy effort suffix. Source: https://ai.google.dev/gemini-api/docs/pricing
+
+## Subscription factors
+
+Set on 2026-12-21. Factor = monthly fee / API list value of a fully used month (weekly value x 4.35). These are estimates, not provider guarantees.
+
+- Codex Plus: 20/435, about $100 a week. Own check on one account, 2026-12-19 to 12-21, almost all GPT-6.3 Astra at its own rates: $86-112 a week. Some calls are uncertain because of an account rotation on 12-20. Wokey: $82 a week (407 accounts, middle half $66-96). The first value set that day, 20/354, came from Wokey; its own check mixed two accounts and is withdrawn.
+- Claude Pro: 20/925. Wokey: $213 a week (32 accounts, middle half $191-226). Own check: $73-81 against 34%, or about $190-196 a week after halving Opus 5.6 for the holiday offer that ends 2027-01-03. The offer is not in the factor.
+- Google AI Pro through agy, Neon and Hydrogen: 20/526. Wokey: $121 a week (middle half $112-127). Own check: $26.63 against 23 points, about $116 a week.
+
+The own checks miss any use outside this server; Claude was also used elsewhere, so its figure is a lower bound. Wokey's Codex estimate moved from $137 to $82 in one week, so recheck it first. Carbon is reported to use the agy quota at 3x list price and partner models have a separate pool; both stay unpriced instead of using `factor.agy`.
+
+Sources: https://wokey.ai/codex-usage-limits, https://wokey.ai/claude-usage-limits, https://wokey.ai/antigravity-limits

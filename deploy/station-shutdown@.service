@@ -1,0 +1,19 @@
+[Unit]
+Description=Station shutdown notification for %i
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=%i
+Group=%i
+Environment=HOME=/home/%i
+EnvironmentFile=/etc/station/shutdown-home.conf
+ExecStart=/home/%i/.local/share/station-discord/venv/bin/python -IB /usr/local/lib/station_shutdown.py
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+PrivateTmp=yes
+PrivateDevices=yes
+ReadWritePaths=/home/%i/.station/state
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+TimeoutStartSec=60

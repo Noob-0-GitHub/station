@@ -31,7 +31,7 @@ DEFAULTS: dict = {
         # default system prompt, identity and builtin tools. null = agy's default agent.
         "agent": "station",
         "execution": "sandbox",  # account: unattended access as the dedicated Unix user
-        "telegram": "disabled",  # opt-in: collect, or collect plus deliberate private text (send)
+        "telegram": "disabled",  # send: text bridge; account + send also enables direct CLI media
     },
     "cache_ttl": "1h",  # Anthropic only: "5m" or "1h"
     "codex": {
@@ -140,6 +140,8 @@ DEFAULTS: dict = {
         "sync_on_sleep": True,  # index new material each time the AI falls asleep ...
         "sync_max_chunks": 200,  # ... at most this many new chunks per sleep (the rest wait for the next)
         "sync_seconds": 60,
+        "sync_awake": True,  # bounded chat-only indexing between committed turns
+        "activity_recall": True,  # local semantic + lexical fallback for tool-driven work
         "recall_on_new": 3,  # memories added to a new thread's first message (0 = none); one search per `focus new`
         "recall_timeout": 10,  # seconds the search by meaning may take; then word matches only
         "board_recall": {
@@ -169,7 +171,7 @@ DEFAULTS: dict = {
         "limit_ratio": 2.0,  # a notice, then no model or paid API calls at 200% of either, until it resets
         "factor": {},  # by provider (codex, anthropic, ...) or service (tavily, openai, ...); default 1
         # What is actually paid, as a fraction of list price (default 1). Subscriptions cost nothing per call.
-        "paid": {"codex": 0.0, "claude-subscription-directsdk-experimental": 0.0},
+        "paid": {"codex": 0.0, "claude-subscription-directsdk-experimental": 0.0, "agy": 0.0},
         # Tavily bills in its own credits (basic search 1, extract 1 per 5 successful urls);
         # pay-as-you-go list price 0.008 USD each (2026-11). Free-plan credits are counted too.
         "tavily_usd": 0.008,
@@ -229,12 +231,45 @@ DEFAULTS: dict = {
             "image_cache_read": 2.0,
             "output": 30.0,
         },
+        # Older OpenAI API models, Standard rates checked 2026-12-21 (sources: dev/model-pricing.md).
+        "gpt-4.1-mini": {"input": 0.40, "cache_read": 0.10, "output": 1.60},
+        "gpt-5.4-mini": {"input": 0.75, "cache_read": 0.075, "output": 4.50},
+        "gpt-5.4-nano": {"input": 0.20, "cache_read": 0.02, "output": 1.25},
+        "gpt-5.5": {
+            "input": 5.0,
+            "output": 30.0,
+            "cache_read": 0.50,
+            "long_context_tokens": 272000,
+            "long_input_x": 2.0,
+            "long_output_x": 1.5,
+        },
+        "gpt-5.6-sol": {
+            "input": 5.0,
+            "output": 30.0,
+            "cache_read": 0.50,
+            "long_context_tokens": 272000,
+            "long_input_x": 2.0,
+            "long_output_x": 1.5,
+        },
+        # Gemini list rates checked 2026-12-21. agy reports the model with its effort as a suffix.
+        # Carbon and partner models stay unpriced: they use the subscription at other rates than `factor.agy`.
+        **{f"gemini-4-{name}{effort}": {"input": i, "cache_read": r, "output": o}
+           for name, i, r, o in (("neon", 3.0, 0.15, 15.0), ("hydrogen", 1.5, 0.075, 7.5))
+           for effort in ("", "-low", "-medium", "-high", "-xhigh")},
+        # Claude list rates checked 2026-12-21. Used when the CLI does not report its own list price.
         "claude-opus-5-5": {
             "input": 4.0,
             "output": 20.0,
             "cache_write_5m": 5.0,
             "cache_write_1h": 8.0,
-            "cache_read": 0.4,
+            "cache_read": 0.2,
+        },
+        "claude-opus-5-6": {
+            "input": 4.0,
+            "output": 20.0,
+            "cache_write_5m": 5.0,
+            "cache_write_1h": 8.0,
+            "cache_read": 0.2,
         },
     },
 }

@@ -240,17 +240,41 @@ def credits_cmd(root: Path, args) -> int:
     from . import credits as credits_mod
     from .loop import now_text
 
-    cfg = config_mod.load(root)["credits"]
-    ledger = Store(root / "state").ledger
+    from . import agy_meter
+    config = config_mod.load(root)
+    cfg = config['credits']
+    ledger = Store(root / 'state').ledger
+    view = None
+    if not 0 <= args.days <= 365 or (args.hourly and not 1 <= args.days <= 90):
+        print('Use --days 1..365 (1..90 with --hourly).', file=sys.stderr)
+        return 2
+    if args.sample:
+        if config['provider'] != 'agy':
+            return 2
+        from .agy_focus import fetch
+        from types import SimpleNamespace
+        home = Path(config['home']).expanduser() if config.get('home') else root / 'home'
+        text = fetch(SimpleNamespace(command=config['agy']['command'],home=home))
+        agy_meter.record(root/'state',time.time(),text)
     now = time.time()
+    if config['provider'] == 'agy':
+        view = agy_meter.report(root/'state',now,args.days,args.hourly)
+        if args.days:
+            view.update(agy_meter.local_usage(ledger,now,args.days,args.hourly))
+    extra = {'agy':view} if view is not None else {}
     st = credits_mod.status(ledger, cfg, now)
     services = {k: ledger.by_service(v["start"]) for k, v in st.items()}
     rows = ledger.rows(limit=args.log) if args.log else []
     if args.json:
-        print(json.dumps({**{k: {**v, "by_service": services[k]} for k, v in st.items()},
+        print(json.dumps({**extra, **{k: {**v, "by_service": services[k]} for k, v in st.items()},
                           "warn_ratio": cfg["warn_ratio"], "limit_ratio": cfg["limit_ratio"],
                           **({"log": rows} if args.log else {})}, ensure_ascii=False))
         return 0
+    if view is not None:
+        for line in agy_meter.lines(view):
+            print(line)
+        for line in agy_meter.history_lines(view):
+            print(line)
     for kind, s in st.items():
         print(f"{kind}: {credits_mod.pct(s['ratio'])} used, resets {now_text(s['reset'])}")
         total = s["used"] or 1.0
@@ -435,9 +459,10 @@ def main(argv=None) -> int:
     say.add_argument("--wake", action="store_true",
                      help="wake the AI at once if it is asleep (hooks are skipped); the text may be empty")
     ml = sub.add_parser("mail", help="send a message to another Station agent on this machine (no wake)")
-    ml.add_argument("to", nargs="?", help="the agent's instance name, as listed by --peers")
+    ml.add_argument("to", nargs="?", help="instance name, lounge, or history lounge")
     ml.add_argument("text", nargs="?", help="the message; '-' reads stdin")
     ml.add_argument("--peers", action="store_true", help="list the other agents on this machine")
+    ml.add_argument("--limit", type=int, help="mail history lounge: last 1-100 posts (default 30)")
     ev = sub.add_parser("event")
     ev.add_argument("--type", required=True)
     ev.add_argument("--source", default="system")
@@ -462,6 +487,9 @@ def main(argv=None) -> int:
     ns.add_argument("--quiet", action="store_true",
                     help="print nothing; exit 1 if any notice matches, else 0 (a schedule hook: 0 skips the wake)")
     cr = sub.add_parser("credits", help="credits used this day and week, against the allowances")
+    cr.add_argument('--sample', action='store_true', help='snapshot AGY quota without inference')
+    cr.add_argument('--days', type=int, default=0, help='AGY account and local history (1..365)')
+    cr.add_argument('--hourly', action='store_true', help='hourly local buckets and JSON quota (up to 90 days)')
     cr.add_argument("--json", action="store_true")
     cr.add_argument("--log", type=int, metavar="N", help="also list the newest N ledger rows")
     mem = sub.add_parser("memory", help="search your diary, conversations and notes; save notes")
@@ -549,6 +577,17 @@ def main(argv=None) -> int:
     if args.cmd == "mail":
         from . import mail
 
+        if args.to == "history" or args.limit is not None:
+            if args.peers or args.to != "history" or args.text != "lounge":
+                print("usage: station mail history lounge [--limit N]", file=sys.stderr)
+                return 2
+            try:
+                rows = mail.history(root, 30 if args.limit is None else args.limit)
+            except (ValueError, OSError, KeyError) as e:
+                print(f"station mail: {e}", file=sys.stderr)
+                return 2
+            print("\n".join(rows) if rows else "No lounge posts yet.")
+            return 0
         known = mail.peers()
         if args.peers:
             print("\n".join(known) if known else "no other agents on this machine")

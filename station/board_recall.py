@@ -18,6 +18,10 @@ from dataclasses import dataclass
 _DEFAULTS = dict(enabled=True, limit=3, refresh_seconds=600, query_max_chars=800,
                  excerpt_chars=240, timeout=2)
 _KINDS = ("diary", "chat", "note")
+_TOPIC = re.compile(r"[a-z]{4,24}|[\u3400-\u9fff]{2,}")
+_SKIP = re.compile(r"\S*(?:[/@=\\]|https?:|token|secret|password|cookie|bearer|authorization|\d{5}|sk-)\S*", re.I)
+_NOISE = set('this that from with what have will bash tool result output command null true false text '
+             'station search action status success file line name content user assistant'.split())
 # Drop whole opaque blocks, not just their tags. Unclosed blocks consume the tail.
 _OPAQUE = re.compile(
     r"<(board|env|thinking|think|analysis|tool_result|tool_use)\b[^>]*>.*?(?:</\1\s*>|$)",
@@ -52,6 +56,7 @@ class _Entry:
     key: tuple
     rows: list[dict]
     word_only: bool = False
+    topic: int | None = None
 
 
 def _settings(cfg):
@@ -94,7 +99,8 @@ def _settings(cfg):
     dims = memory.get("dimensions", 512)
     if not isinstance(dims, int) or isinstance(dims, bool) or not 1 <= dims <= 8192:
         raise _ConfigError("memory.dimensions")
-    key = (model, dims, sources, *(opts[field] for field in _DEFAULTS))
+    key = (model, dims, sources, memory.get('activity_recall', True) is True,
+           *(opts[field] for field in _DEFAULTS))
     return _Settings(key, sources, opts["limit"], float(opts["refresh_seconds"]),
                      opts["query_max_chars"], opts["excerpt_chars"], float(opts["timeout"]))
 
@@ -138,6 +144,43 @@ def _query(thread, history, limit):
 
 def _one_line(value, limit):
     return " ".join(value.split())[:limit] if isinstance(value, str) else ""
+
+
+def _activity(history):
+    """Local-only lexical hints. Never append these to a paid query or log."""
+    terms = {}
+    tools = False
+    for msg in reversed((history or [])[-24:]):
+        if not isinstance(msg, dict) or not isinstance(msg.get('content'), list):
+            continue
+        for block in reversed(msg['content'][-8:]):
+            if not isinstance(block, dict):
+                continue
+            if msg.get('role') == 'assistant' and block.get('type') == 'tool_use' and block.get('name'):
+                args = block.get('input')
+                if not isinstance(args, dict):
+                    continue
+                tools = True
+                fields = [args.get(k) for k in ('query', 'title', 'goal', 'focus', 'note', 'text')]
+            elif msg.get('role') == 'user' and block.get('type') == 'tool_result':
+                fields = [block.get('content')]
+            else:
+                continue
+            for field in fields:
+                if not isinstance(field, str) or len(terms) >= 64:
+                    continue
+                for line in _clean(field[:500]).lower().split()[:60]:
+                    if _SKIP.search(line) or len(line) > 100:
+                        continue
+                    for word in _TOPIC.findall(line):
+                        if word in _NOISE:
+                            continue
+                        if word.isascii():
+                            terms[word] = None
+                        else:
+                            for j in range(max(1, len(word)-2)):
+                                terms[word[j:j+3]] = None
+    return tuple(terms)[:64] if tools else None
 
 
 def _rows(results, settings, only_ids=None):
@@ -224,7 +267,11 @@ class BoardRecall:
                     entry.rows = [by_id[cid] for cid in ids if cid in by_id]
                 return None
             query = _query(thread, history, settings.query_chars)
-            if not query:
+            topic = hash(query)  # process-local cache only; never persist query text
+            stalled = not query or (entry is not None and entry.topic == topic)
+            local = stalled and 'chat' in settings.sources and cfg.get('memory', {}).get('activity_recall', True) is True
+            hints = _activity(history) if local else None
+            if not query and hints is None:
                 self._cache.pop(tid, None)
                 return None
             # Mark before constructing or probing Memory: all failures and empty
@@ -235,9 +282,15 @@ class BoardRecall:
             if not memory.has_searchable_chunks():
                 return self._event(False)
             searched = True
-            results, note = memory.search(query, limit=settings.limit, timeout=settings.timeout)
+            if hints is not None:
+                results, note = memory.activity_search(tid, hints, limit=settings.limit)
+                if not results and entry:
+                    results = memory.cached([r['id'] for r in entry.rows])
+                    note = entry.word_only
+            else:
+                results, note = memory.search(query, limit=settings.limit, timeout=settings.timeout)
             rows = _rows(results, settings)
-            self._cache[tid] = _Entry(settings.key, rows, bool(note))
+            self._cache[tid] = _Entry(settings.key, rows, bool(note), topic)
             return self._event(True, rows)
         except Exception as error:
             self._cache.pop(tid, None)

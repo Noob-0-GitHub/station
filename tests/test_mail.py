@@ -131,3 +131,72 @@ def test_unit_files_are_consistent():
     assert "PathExistsGlob=/home/%i/.station/mail-out/*.json" in path and "Unit=station-mail.service" in path
     assert mail.OUTBOX == "mail-out" and load_maild().OUTBOX == ".station/mail-out"
     assert mail.MAX_CHARS == load_maild().MAX_CHARS
+
+def lounge_world(world,tmp_path):
+    units,users,lookup=world
+    for name in ('astra','visitor'):
+        (units/f'station-{name}.slice').touch()
+        home=tmp_path/'home'/name
+        (home/'.station/state').mkdir(parents=True)
+        users[name]=pwd.struct_passwd((name,'x',os.getuid(),os.getgid(),'',str(home),'/bin/sh'))
+    (tmp_path/'state').mkdir()
+    (tmp_path/'state/lounge-members.json').write_text(json.dumps(['mara','astra','gemini']))
+    return units,users,lookup
+
+
+def test_lounge_delivery(world,tmp_path,capsys,monkeypatch):
+    units,users,lookup=lounge_world(world,tmp_path)
+    daemon=load_maild()
+    roots={n:Path(p.pw_dir)/'.station' for n,p in users.items()}
+    monkeypatch.setattr(mail,'peers',lambda:['gemini','astra','visitor'])
+    for to,msg in [('lounge','first'),('gemini','private-only'),('lounge','second')]:
+        assert cli.main(['--root',str(roots['mara']),'mail',to,msg])==0
+    capsys.readouterr()
+    assert daemon.run(str(units),str(tmp_path/'state'),lookup)==0
+    assert not inbox(users,'mara') and not inbox(users,'visitor')
+    for name in ('astra','gemini'):
+        events=inbox(users,name)
+        assert [e.text for e in events if '#lounge' in e.source]==['first','second']
+        assert all(e.type=='agent-mail' and 'local agent mara' in e.source for e in events)
+    assert [e.text for e in inbox(users,'gemini')]==['first','private-only','second']
+    assert len(inbox(users,'astra'))==2
+    for name in ('astra','gemini','mara'):
+        assert cli.main(['--root',str(roots[name]),'mail','history','lounge','--limit','1'])==0
+        out=capsys.readouterr().out
+        assert 'second' in out and 'first' not in out and 'private-only' not in out
+    assert 'second' not in (tmp_path/'state/log.jsonl').read_text()
+    assert len(json.loads((tmp_path/'state/rate.json').read_text())['mara'])==3
+
+def test_lounge_boundaries(world,tmp_path):
+    units,users,lookup=lounge_world(world,tmp_path)
+    d=load_maild()
+    roots={n:Path(p.pw_dir)/'.station' for n,p in users.items()}
+    def flush():
+        d.run(str(units),str(tmp_path/'state'),lookup)
+    mail.send(roots['visitor'],'lounge','outside')
+    flush()
+    assert inbox(users,'visitor')[0].type=='agent-mail-bounce'
+    assert not inbox(users,'astra')
+    trap=tmp_path/'trap'
+    trap.write_text('untouched')
+    folder=roots['gemini']/'mail-history'
+    folder.mkdir()
+    (folder/'lounge.jsonl').symlink_to(trap)
+    mail.send(roots['astra'],'lounge','inside')
+    flush()
+    assert trap.read_text()=='untouched'
+    assert inbox(users,'mara')[0].text=='inside'
+    assert inbox(users,'astra')[0].type=='agent-mail-bounce'
+    assert not mail.history(roots['visitor'],30)
+    assert not inbox(users,'gemini')
+    with pytest.raises(ValueError):
+        mail.history(roots['astra'],0)
+    d.PER_HOUR=1
+    mail.send(roots['astra'],'lounge','over limit')
+    flush()
+    assert len(inbox(users,'mara'))==1
+    assert len(mail.history(roots['astra'],30))==1
+    (tmp_path/'state/lounge-members.json').unlink()
+    mail.send(roots['mara'],'lounge','closed')
+    flush()
+    assert len(mail.history(roots['astra'],30))==1

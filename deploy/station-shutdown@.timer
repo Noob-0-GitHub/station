@@ -1,0 +1,10 @@
+[Unit]
+Description=Check for abnormal Station shutdowns (%i)
+
+[Timer]
+OnActiveSec=3s
+OnUnitInactiveSec=30s
+AccuracySec=2s
+
+[Install]
+WantedBy=timers.target

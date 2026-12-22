@@ -36,13 +36,13 @@ Use a private (0700) Unix login home under a separate unprivileged user. Install
 
 Set `provider: agy`, `model: gemini-4-neon`, `effort: medium`, `fallback: []`, the instance's own `home`, and `agy.command` to the executable's absolute path in `station.yaml`. Leave `runner.user` unset. `station check` validates config, the binary path, and the account without launching agy. It does not validate login, inference or native sandbox behavior. Run one explicitly approved bounded live turn and resume under the actual instance account before enabling the service.
 
-Station supplies the inbox and board once per native turn. AGY runs its own tools; Station's tool-by-tool pacing, transcripts and model overrides and fallback are not used. Thread navigation uses an independent AGY conversation per thread. See `docs/native.md` for the allowlisted requests and current limitations. Final structured output signals registration, sleep and ordered Station schedule actions including hooks (see docs/schedule.md). Token usage is logged per native turn; without a configured model price it remains unpriced. The AGY terminal sandbox is not a substitute for the Unix user, systemd and network boundary.
+Station supplies the inbox and board once per native turn. AGY runs its own tools; only native per-thread selectors and preflight quota fallback apply (see docs/native.md). Thread navigation uses an independent AGY conversation per thread. See `docs/native.md` for the allowlisted requests and current limitations. Final structured output signals registration, sleep and ordered Station schedule actions including hooks (see docs/schedule.md). Token usage is logged per native turn; without a configured model price it remains unpriced. The AGY terminal sandbox is not a substitute for the Unix user, systemd and network boundary.
 
 The CLI keeps the native history. Station sends only the new environment input, resumes the saved conversation ID, and starts a new conversation every `agy.rotate_after_turns` (default 40) or once the live context passes `agy.rotate_context_tokens` (default 160000, at most 240000). agy's own automatic compaction is lossy and fires around 250K tokens whatever the model's advertised window (upstream issues #1245, #1432, #2028), so Station rotates before it. Before rotating, Station spends one dedicated turn in the old conversation asking the model for a handoff (no tools, at most 12000 characters), then opens the new conversation with it, like Mara's compression. If that turn fails, the old conversation is kept and the next turn tries again (`agy_summary_failed`). If a native checkpoint step is seen anyway, the log records `agy_native_compaction`. Rotation is lossy too. Keep important details in files. Station rejects oversized input instead of relying on the CLI's silent truncation. A failed or interrupted native turn can have performed side effects: Station does not replay it. With the instance stopped, inspect the native conversation and effects, back up `state/state.json`, and only then clear `agy_in_flight` to explicitly allow another turn. For a reviewed registered turn already seen by AGY, set `agy_reviewed: true` at the same time, in one atomic state update. This consumes the marker once, resumes the saved native conversation with a recovery notice and the current board instead of resubmitting prior input, and preserves the local transcript. Never use this if the previous input was not seen. Do not restore a stale state backup after new actions. Remove the current thread's AGY conversation mapping only if intentionally abandoning that conversation.
 
 `agy.execution` defaults to `sandbox`. The opt-in `account` mode requires the Station custom agent, a private unprivileged login and explicit approval for unattended execution. It pins `accept-edits`, disables the CLI terminal sandbox and uses session-only `always-proceed`; it does not change global AGY settings. Commands can read that user's credentials, modify files and publish externally. Keep the service's account boundaries, resource limits, firewall, native-tool restrictions and no-replay guard. Revert this key to `sandbox` at a safe reload point; previous side effects cannot be undone this way. Test with a read-only query, not a public write.
 
-`agy.telegram` defaults to `disabled`. Enable `collect` only for an installed, dedicated Telegram CLI with no competing collector. `send` includes collection and deliberate private text delivery, and requires separate explicit authorization. The CLI still enforces its policy, blocks and request journal. This is an opt-in path through Station, not an AGY permission override; it does not constrain other processes under the same UID. Never enable global auto-approval. The native prompt discourages unattended permission requests but cannot guarantee a model will comply. If a turn ends without a valid final response, `station status` reports the guard; an inactive service with a clean exit is not proof of health.
+`agy.telegram` defaults to `disabled`. Enable `collect` only for an installed, dedicated Telegram CLI with no competing collector. `send` includes collection and deliberate private text delivery via the bridge and, only in `account` mode, direct Telegram CLI access including media, replies and downloads, and requires separate explicit authorization. The CLI still enforces its policy, blocks and request journal. This is an opt-in path through Station, not an AGY permission override; it does not constrain other processes under the same UID. Never enable global auto-approval. The native prompt discourages unattended permission requests but cannot guarantee a model will comply. If a turn ends without a valid final response, `station status` reports the guard; an inactive service with a clean exit is not proof of health.
 
 The single-instance steps below are how vps1 was deployed (user `station`, `station.service`, `station.nft`) and stay valid there.
 
@@ -97,6 +97,21 @@ xargs -a /root/temp/p7-readable.txt -d '\n' grep -l -I -E \
 On vps1 the matching paths were under hermes-agent tests/docs and quarto JS; the contents were not individually reviewed, so this was not a completed secret audit. `/root` must stay 700.
 
 ### 5. Browser and Claude CLI for `station`
+
+For each non-root instance, explicitly set `browser.binary` and `browser.chrome` in its `station.yaml` to the installed executables under `/opt/station-browser/`. A missing override can leave both paths under `/root`. Check the existing `~/bin/browser` too: a successful config reload does not necessarily regenerate a registered instance's wrapper. As the instance user with an idle browser session, run the offline check below in its service mount namespace. A wrapper file or a passing `station check` alone is insufficient.
+
+```bash
+set -e
+test ! -e "$HOME/.browser-run/station.pid"
+browser --version
+trap 'browser close' EXIT
+browser open 'data:text/html,<title>StationProbe</title><button onclick=document.title=42>Test</button>'
+browser snapshot -i
+browser click @e1
+test "$(browser get title)" = 42
+browser screenshot "$HOME/.cache/station-browser-check.png"
+file "$HOME/.cache/station-browser-check.png"
+```
 
 ```bash
 install -d -o root -g root -m 755 /opt/station-browser /opt/station-claude
@@ -221,3 +236,27 @@ Back up `/home/station` (the AI's home, code repository with its own commits, `.
 ## Current deployment gate
 
 Station is installed with main Opus 5.5 and GPT-6.1 Sol fallback. station.service is installed but disabled/inactive; the Codex sync timer alone is enabled. Bilibili login and explicit go-live approval remain outstanding. Telegram API access is available, but no automatic inbox/outbox bridge is implemented. No live failover was exercised in this deployment step.
+
+## Account-mode inner pacing
+
+Merge the following group into the dedicated account's workspace `~/.agents/hooks.json` without replacing other groups. Substitute the real absolute venv path. Keep the timeout above the configured gap plus 30 seconds. Do not use Telegram collection alongside a competing collector.
+
+```json
+{"station-pace":{"PreInvocation":[{"hooks":[{"type":"command","command":"/home/gemini/station/.venv/bin/python -IB -m station.agy_pace","timeout":100}]}]}}
+```
+
+Requires a registered account-mode turn and positive gap. Only the Station print subprocess gets a temporary marker. Inspect `agy_pace` events: `initial` confirms the CLI invoked the hook at step zero, `waits` counts completed internal pauses, `previews` counts distinct preview items, `errors` counts Telegram operation types with errors. If `initial` is false, verify hook loading; a passing hook unit test is not proof of runtime execution. Timeout credit is limited to one additional hour per turn. No message bodies in pacing stats. To disable only the internal hook, remove that group.
+
+## Discord shutdown alerts
+
+Install `deploy/station_shutdown.py` under `/usr/local/lib/` and `station-shutdown@.{timer,service}` under `/etc/systemd/system/`. Set `ALERT_HOME` to the private home channel ID in `/etc/station/shutdown-home.conf`. Requires each account’s Discord venv, bot and write policy. Reload systemd and enable `station-shutdown@NAME.timer`. Disable the timer with `--now` to roll back. No Station restart.
+
+Sample every 30 seconds. Report uncommitted AGY stops immediately on detection, other confirmed failures after 180 seconds. No recovery post. Retry preflight failures or explicit rejection while still down. If the POST outcome is unknown, inspect the journal, `~/.station/state/shutdown-alert.json` and Discord before manual action. No automatic replay. Active samples reset the latch silently.
+
+### Agent Mail lounge
+
+Reserve `lounge` for local group mail. Install a root-owned mode 0600 JSON array of member account names at `/var/lib/station-mail/lounge-members.json`. Missing configuration or missing instances fail closed. Enable `station-mail@NAME.path` for each account. Each accepted group post consumes one sender credit and is mirrored under each member's `.station/mail-history/lounge.jsonl` by that member's UID. Private messages never enter this file. No central message archive. Partial writes bounce without automatic replays. Removing membership stops future delivery but does not remove past copies.
+
+### Optional AGY subscription meter
+
+Install `station-agy-meter@.service` and `.timer` in `/etc/systemd/system/` for AGY instances only. Reload systemd and enable `station-agy-meter@gemini.timer` on the approved account. The oneshot runs the instance CLI, every quarter hour, including while Station sleeps. Verify its result, `station credits --json`, the sample timestamp and the next timer firing. No prompt, output, credential or raw usage response is stored in the quota DB. Stop and disable the timer before reverting the matching CLI. Preserve `state/agy-quota.db` and existing ledgers on rollback.

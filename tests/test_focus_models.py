@@ -57,9 +57,9 @@ def test_model_action_changes_existing_without_switch_and_resets(tmp_path, monke
     monkeypatch.setattr("station.router.make_llm", lambda cfg: FakeLLM([]))
     life = make(tmp_path, [])
     open_thread(life)
-    life.focus_tool({"action": "model", "id": "main", **MODEL, "effort": "low"})
+    life.focus_tool({"action": "model", "id": "main", "effort": "low"})
     assert life.state["current"] == "t1" and not life.pending_switch
-    assert life.state["threads"]["main"]["model_override"]["model"] == MODEL["model"]
+    assert life.state["threads"]["main"]["model_override"] == {"effort": "low"}
     life.focus_tool({"action": "model", **MODEL, "effort": "high"})
     assert life.router.routes()[0]["effort"] == "high"
     life.focus_tool({"action": "model", "effort": None})
@@ -87,7 +87,12 @@ def test_switch_can_select_model_before_target_answers(tmp_path, monkeypatch):
     monkeypatch.setattr("station.router.make_llm", lambda cfg: FakeLLM([ok("new target")]))
     life = make(tmp_path, [])
     open_thread(life)
-    life.focus_tool({"action": "switch", "id": "main", **MODEL})
+    with pytest.raises(ValueError, match="main"):
+        life.focus_tool({"action": "switch", "id": "main", **MODEL})
+    assert life.pending_switch is None
+    life.focus_tool({"action": "switch", "id": "main"})
+    life.apply_switch()
+    life.focus_tool({"action": "switch", "id": "t1", **MODEL})
     life.apply_switch()
     assert life.router.routes()[0]["model"] == MODEL["model"]
     assert life.call_model([], [], [{"role": "user", "content": []}])["content"][0]["text"] == "new target"

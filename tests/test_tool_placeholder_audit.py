@@ -95,12 +95,14 @@ def test_empty_focus_visibility_lists_mean_clear_not_omit(tmp_path):
 
 def test_empty_fallback_list_is_an_explicit_override_not_omit(tmp_path, monkeypatch):
     life = registered(tmp_path)
+    life.state["threads"]["t1"] = dict(life.state["threads"]["main"], parent="main")
+    life.state["current"] = "t1"
     life.cfg["fallback"] = [{"provider": "anthropic", "model": "backup-test"}]
     monkeypatch.setattr(router_mod, "make_llm", lambda cfg: object())
     life.focus_tool({"action": "model"})
-    assert "model_override" not in life.state["threads"]["main"]
+    assert "model_override" not in life.state["threads"]["t1"]
     life.focus_tool({"action": "model", "fallback": []})
-    assert life.state["threads"]["main"]["model_override"]["fallback"] == []
+    assert life.state["threads"]["t1"]["model_override"]["fallback"] == []
     assert len(life.router.routes()) == 1
 
 

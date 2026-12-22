@@ -44,7 +44,7 @@ def send(root: Path, to: str, text: str, known: list[str] | None = None) -> Path
     to = (to or "").strip()
     if not to:
         raise ValueError("give the recipient's name (see `station mail --peers`)")
-    if known is not None and to not in known:
+    if known is not None and to != "lounge" and to not in known:
         listed = ", ".join(known) or "none"
         raise ValueError(f"no local agent named {to!r} (agents on this machine: {listed})")
     if not text.strip():
@@ -59,3 +59,22 @@ def send(root: Path, to: str, text: str, known: list[str] | None = None) -> Path
     staged.write_text(json.dumps({"ts": time.time(), "to": to, "text": text}, ensure_ascii=False))
     os.replace(staged, out / name)
     return out / name
+
+def history(root: Path, limit: int) -> list[str]:
+    """Read the local copy of lounge posts, without consuming inbox events."""
+    if not 1 <= limit <= 100:
+        raise ValueError("--limit must be between 1 and 100")
+    path = Path(root) / "mail-history" / "lounge.jsonl"
+    try:
+        with path.open("rb") as f:
+            size = f.seek(0, os.SEEK_END)
+            f.seek(max(0, size - (limit + 1) * 65536))
+            lines = f.read().splitlines()[-limit:]
+    except FileNotFoundError:
+        return []
+    result = []
+    for line in lines:
+        post = json.loads(line)
+        stamp = time.strftime("%Y-%m-%d %H:%M:%S %Z", time.localtime(post["ts"]))
+        result.append(f"{stamp} · {post['source']}: {post['text']}")
+    return result

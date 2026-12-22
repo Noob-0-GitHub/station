@@ -33,10 +33,12 @@ def test_null_changes_inspects_without_resetting_anything(tmp_path):
 ])
 def test_selected_model_setting_preserves_explicit_empty_semantics(tmp_path, monkeypatch, field, value):
     life = life_with_settings(tmp_path)
+    life.state["threads"]["t1"] = dict(life.state["threads"]["main"], parent="main")
+    life.state["current"] = "t1"
     monkeypatch.setattr(router_mod, "make_llm", lambda cfg: object())
-    before_view = copy.deepcopy(life.state["threads"]["main"]["board_hidden"])
+    before_view = copy.deepcopy(life.state["threads"]["t1"]["board_hidden"])
     life.focus_tool({**FOCUS_EMPTY, "action": "model", "changes": [field], field: value})
-    thread = life.state["threads"]["main"]
+    thread = life.state["threads"]["t1"]
     assert thread["board_hidden"] == before_view
     if field == "inherit" and value is True:
         assert "model_override" not in thread
@@ -58,10 +60,12 @@ def test_selected_visibility_clear_does_not_clear_other_settings(tmp_path):
 
 def test_selected_provider_and_model_really_change_route(tmp_path, monkeypatch):
     life = life_with_settings(tmp_path)
+    life.state["threads"]["t1"] = dict(life.state["threads"]["main"], parent="main")
+    life.state["current"] = "t1"
     monkeypatch.setattr(router_mod, "make_llm", lambda cfg: object())
     life.focus_tool({**FOCUS_EMPTY, "action": "model", "changes": ["provider", "model"],
                      "provider": "anthropic", "model": "offline-test"})
-    override = life.state["threads"]["main"]["model_override"]
+    override = life.state["threads"]["t1"]["model_override"]
     assert override == {"provider": "anthropic", "model": "offline-test", "effort": "high"}
     assert len(life.router.routes()) == 2  # placeholder fallback=[] did not disable inheritance
 
@@ -242,7 +246,9 @@ def test_failed_updates_preserve_disk_state_pending_switch_and_notices(tmp_path,
 
 def test_legacy_explicit_model_and_empty_fallback_keep_disable_semantics(tmp_path, monkeypatch):
     life = life_with_settings(tmp_path)
+    life.state["threads"]["t1"] = dict(life.state["threads"]["main"], parent="main")
+    life.state["current"] = "t1"
     monkeypatch.setattr(router_mod, "make_llm", lambda cfg: object())
     life.focus_tool({"action": "model", "provider": "anthropic", "model": "offline-test", "fallback": []})
-    assert life.state["threads"]["main"]["model_override"]["fallback"] == []
+    assert life.state["threads"]["t1"]["model_override"]["fallback"] == []
     assert len(life.router.routes()) == 1

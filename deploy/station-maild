@@ -143,6 +143,21 @@ def put_events(events: list) -> dict:
     return {"ok": len(events)}
 
 
+def put_lounge(post: dict, notify: bool) -> dict:
+    folder = ".station/mail-history"
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    line = (json.dumps(post, ensure_ascii=False) + "\n").encode()
+    flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK
+    fd = os.open(os.path.join(folder, "lounge.jsonl"), flags, 0o600)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode) or os.write(fd, line) != len(line):
+            raise OSError("history write failed")
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    return put_events([post]) if notify else {"ok": 1}
+
+
 # ---- root side ----
 
 def _clean_name(s) -> str:
@@ -163,6 +178,9 @@ def run(units: str = UNITS, state: str = STATE, lookup=pwd.getpwnam, now=time.ti
     os.makedirs(state, mode=0o700, exist_ok=True)
     rate_path, log_path = os.path.join(state, "rate.json"), os.path.join(state, "log.jsonl")
     rate = _load(rate_path, {})
+    # Root-controlled membership; never infer a private group from all local users.
+    members = _load(os.path.join(state, "lounge-members.json"), [])
+    room = set(members) if isinstance(members, list) and all(isinstance(n, str) for n in members) else set()
     log = []
     for sender, pw in inst.items():
         got = as_user(pw, take_outgoing)
@@ -178,7 +196,9 @@ def run(units: str = UNITS, state: str = STATE, lookup=pwd.getpwnam, now=time.ti
         for m in got["mail"]:
             to, text = m["to"], m["text"]
             window = [t for t in rate.get(sender, []) if t > now() - 3600]
-            if not isinstance(to, str) or to not in inst:
+            if to == "lounge" and (sender not in room or len(room) < 2 or not room.issubset(inst)):
+                reason = "lounge unavailable or not a member"
+            elif not isinstance(to, str) or (to != "lounge" and to not in inst):
                 reason = f"no local agent named {str(to)[:40]!r}"
             elif to == sender:
                 reason = "you cannot mail yourself"
@@ -190,6 +210,22 @@ def run(units: str = UNITS, state: str = STATE, lookup=pwd.getpwnam, now=time.ti
                 reason = f"rate limit: at most {PER_HOUR} messages an hour"
             else:
                 reason = None
+            if reason is None and to == "lounge":
+                post = {"type": "agent-mail", "source": f"#lounge · local agent {sender}",
+                        "text": text, "ts": now(), "id": uuid.uuid4().hex}
+                failed = []
+                for member in sorted(room):
+                    result = as_user(inst[member], put_lounge, post, member != sender)
+                    if "error" in result:
+                        failed.append(member)
+                rate[sender] = window + [post["ts"]]
+                log.append({"from": sender, "to": to, "chars": len(text), "id": post["id"],
+                            "result": "partial" if failed else "delivered", "failed": failed})
+                if failed:
+                    bounces.append({"type": "agent-mail-bounce", "source": "station",
+                                    "text": "Incomplete lounge delivery or history for: " + ", ".join(failed)
+                                            + ". Other copies may have arrived; do not resend blindly."})
+                continue
             if reason is None:
                 res = as_user(inst[to], put_events, [{"type": "agent-mail", "source": label, "text": text}])
                 if "error" in res:

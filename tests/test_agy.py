@@ -20,6 +20,12 @@ import os
 from pathlib import Path
 import sys
 
+if sys.argv[1:] == ["usage", "--json"]:
+    pool = Path("remaining").read_text() if Path("remaining").exists() else "100%"
+    rows = [f"{group}\t{span} Limit Remaining\t{value}\t" for group,value in
+            [("Gemini Models", "50%"), ("Claude and GPT models", pool)] for span in ("Weekly", "Five Hour")]
+    print(json.dumps(dict(status="SUCCESS", response="\n".join(rows))))
+    sys.exit(0)
 flags = [a for a in sys.argv if a.startswith(("--mode=", "--sandbox", "--settings", "--dangerously-"))]
 if not Path("account-test").exists():
     assert flags == ["--sandbox"]
@@ -33,7 +39,7 @@ resume = next((s.split("=", 1)[1] for s in sys.argv if s.startswith("--conversat
 frame = json.loads(sys.stdin.readline())
 assert frame["event"] == "user"
 with open("calls.jsonl", "a") as f:
-    f.write(json.dumps({"resume": resume, "agent": agent, "flags": flags, "prompt": frame["message"]["content"]}) + "\n")
+    f.write(json.dumps({"model":next(s for s in sys.argv if s.startswith("--model=")), "resume": resume, "agent": agent, "flags": flags, "prompt": frame["message"]["content"]}) + "\n")
 steps = json.loads(Path("script.json").read_text())
 step_frames = json.loads(Path("frames.json").read_text()) if Path("frames.json").exists() else []
 step = steps.pop(0)
@@ -267,6 +273,7 @@ def test_native_sleep_with_alarm(fake_instance, mode):
 
 def test_incomplete_native_turn_reports_block_without_retry(fake_instance):
     root, home = fake_instance
+    unprice(root)
     denied = result("continue")
     denied["response"] = ""
     (home / "script.json").write_text(json.dumps([result("register", name="Nia Xu"), denied]))
@@ -428,7 +435,17 @@ def test_native_contract_tracks_standard_actions_and_fields():
     assert all(f"`{tool}`" in manual for tool in standard)
 
 
+def unprice(root):
+    import yaml
+
+    config = root / "station.yaml"
+    cfg = yaml.safe_load(config.read_text())
+    cfg["prices"] = {f"gemini-4-neon{e}": None for e in ("", "-low", "-medium", "-high", "-xhigh")}
+    config.write_text(yaml.safe_dump(cfg))
+
+
 def test_native_reports_unpriced_usage_to_agent(fake_instance):
+    unprice(fake_instance[0])
     _, calls = native_script(*fake_instance, [result("continue")])
     assert "AGY model unpriced: tokens counted" in calls[-1]["prompt"]
 
@@ -469,3 +486,138 @@ def test_account_mode_requires_custom_agent(fake_instance):
     config.write_text(config.read_text().replace("rotate_after_turns: 2", "rotate_after_turns: 2, execution: account, agent: null"))
     assert cli.check(root) == 2
     assert not (home / "calls.jsonl").exists()
+
+@pytest.mark.parametrize("execution,policy", [
+    ("account", "send"), ("account", "collect"), ("account", "disabled"), ("sandbox", "send"),
+])
+def test_telegram_delivery_contract(fake_instance, execution, policy):
+    root, home = fake_instance
+    if execution == "account":
+        (home / "account-test").touch()
+    _, calls = native_script(root, home, [result("continue"), result("continue")],
+                             f", execution: {execution}, telegram: {policy}")
+    agent = (home / ".agents/agents/station.md").read_text()
+    direct = execution == "account" and policy == "send"
+    for text in [agent, calls[-1]["prompt"]]:
+        assert ("Direct Telegram CLI" in text) == direct
+        if direct:
+            for command in ("send", "reply", "send-photo", "send-document", "send-animation",
+                            "send-sticker", "download", "read", "block", "unblock", "collect"):
+                assert command in text.split(), command
+            assert "only for local archive" not in text
+            assert "--request-id" in text and "telegram sends" in text
+    assert calls[-1]["resume"] == CID
+
+
+def test_pace_on_resumed_native_steps_only(fake_instance):
+    root, home = fake_instance
+    (home / 'account-test').touch()
+    path = root / 'station.yaml'
+    path.write_text(path.read_text().replace('gap_seconds: 0', 'gap_seconds: 0.15'))
+    fake = root / 'agy-fake'
+    trigger = r"""
+import subprocess, time
+if resume:
+    start = time.monotonic()
+    for n in (0, 1):
+        subprocess.run([sys.executable, '-IB', '-m', 'station.agy_pace'],
+                       input=json.dumps({'invocationNum': n}), text=True, stdout=subprocess.PIPE, check=True)
+    Path('elapsed').write_text(str(time.monotonic() - start))
+else:
+    assert 'STATION_PACE_DIR' not in os.environ
+"""
+    fake.write_text(fake.read_text().replace('frame = json.loads', trigger + '\nframe = json.loads'))
+    native_script(root, home, [result('continue')], ', execution: account')
+    assert float((home / 'elapsed').read_text()) >= 0.15
+    events = [json.loads(l) for l in (root / 'state/log.jsonl').read_text().splitlines()]
+    paced = [e for e in events if e['kind'] == 'agy_pace']
+    assert len(paced) == 1 and paced[0]['initial'] and paced[0]['waits'] == 1
+    assert not list(home.glob('.station-pace-*'))
+
+def test_neon_high_uses_advertised_model_id(fake_instance):
+    import yaml
+    root,home=fake_instance
+    config=root/'station.yaml'
+    cfg=yaml.safe_load(config.read_text());cfg.update(model='gemini-4-neon',effort='high')
+    config.write_text(yaml.safe_dump(cfg))
+    exe=Path(cfg['agy']['command'])
+    exe.write_text(exe.read_text().replace('frame = json.loads(sys.stdin.readline())',
+        'assert "--model=gemini-4-neon-high" in sys.argv and not any(s.startswith("--effort") for s in sys.argv)\nframe = json.loads(sys.stdin.readline())'))
+    (home/'script.json').write_text(json.dumps([result('register',name='Nia Xu')]))
+    assert Life(root,echo=lambda *_:None).run(max_calls=1)=='max_calls'
+
+
+def test_focus_agy_routes(fake_instance):
+    root, home = fake_instance
+    life, calls = native_script(root, home, [
+        station_turn("focus", dict(action="model", effort="xhigh")),
+        station_turn("focus", dict(action="new", title="Review", model="claude-opus-5-5", effort="high")),
+        station_turn("focus", dict(action="model", effort="medium"), NEW),
+        station_turn("focus", dict(action="model", id="main", model="claude-sonnet-5-5"), NEW),
+        station_turn("focus", dict(action="switch", id="main"), NEW), result("continue")])
+    assert [c["model"] for c in calls[2:]] == ["--model=gemini-4-neon-xhigh", "--model=claude-opus-5-5-high",
+        "--model=claude-opus-5-5-medium", "--model=claude-opus-5-5-medium", "--model=gemini-4-neon-xhigh"]
+    assert 'main uses' in calls[5]['prompt']
+    assert [c['resume'] for c in calls[2:]] == [CID,None,NEW,NEW,CID]
+    assert life.store.load_state()['threads']['t1']['model_override']['effort']=='medium'
+
+def test_agy_quota_redirect(fake_instance):
+    root,home = fake_instance
+    (home/'remaining').write_text('0%')
+    life,calls = native_script(root,home,[
+        station_turn('focus',dict(action='new',title='Audit',model='claude-opus-5-5',effort='high')),
+        result('continue',NEW)])
+    assert calls[-1]['model']=='--model=gemini-4-neon-medium'
+    assert 'quota' in calls[-1]['prompt']
+    assert life.store.load_state()['threads']['t1']['model_override']['model']=='claude-opus-5-5'
+    assert life.last_route['model']=='gemini-4-neon-medium'
+
+def test_focus_agy_quota_wait_and_recovery(fake_instance, monkeypatch):
+    from station import agy_focus
+    root, home = fake_instance
+    pools = {'Gemini Models':False, 'Claude and GPT models':True}
+    monkeypatch.setattr(agy_focus, 'quota', lambda _: pools)
+    life = Life(root, echo=lambda *_:None)
+    with pytest.raises(LLMError) as exc:
+        life._call_agy(life.native_agy(), [])
+    assert exc.value.kind=='quota' and not life.state.get('agy_in_flight')
+    assert not (home/'calls.jsonl').exists()
+    pools['Gemini Models']=True
+    pools['Claude and GPT models']=False
+    preferred=dict(model='claude-sonnet-5-5', effort='high')
+    assert agy_focus.resolve(life.native_agy(),preferred)[0]=='gemini-4-neon'
+    pools['Claude and GPT models']=True
+    assert agy_focus.resolve(life.native_agy(),preferred)[:2]==('claude-sonnet-5-5','high')
+
+
+def test_focus_agy_invalid_and_reset(fake_instance):
+    root,home=fake_instance
+    life,calls=native_script(root,home,[
+        station_turn('focus',dict(action='new',title='Invalid',model='claude-opus-5-5',effort='xhigh')),
+        station_turn('focus',dict(action='new',title='Foreign',provider='codex',model='gpt-6.3-astra')),
+        station_turn('focus',dict(action='new',title='Valid',provider='agy',model='gemini-4-carbon',effort='high')),
+        station_turn('focus',dict(action='model',inherit=True),NEW),result('continue',NEW)])
+    assert all('error:' in c['prompt'] for c in calls[2:4])
+    assert calls[-2]['model']=='--model=gemini-4-carbon-high'
+    assert calls[-1]['model']=='--model=gemini-4-neon-medium'
+    assert 'model_override' not in life.state['threads']['t1']
+    assert set(life.state['threads'])=={'main','t1'}
+
+
+def test_agy_focus_explicit_fields():
+    from station.native_controls import validate
+    validate('focus', {'action':'model','effort':'high','changes':['effort']})
+    with pytest.raises(ValueError):
+        validate('focus', {'action':'model','effort':4})
+
+
+def test_agy_partner_failure_never_replays_on_gemini(fake_instance):
+    root, home = fake_instance
+    steps = [result('register',name='Nia Xu'),station_turn('focus',dict(
+        action='new',title='Audit',model='claude-opus-5-5',effort='high')), 'interrupted']
+    (home/'script.json').write_text(json.dumps(steps))
+    assert Life(root,echo=lambda *_:None).run(max_calls=3)=='agy_blocked'
+    (home/'remaining').write_text('0%')
+    assert Life(root,echo=lambda *_:None).run(max_calls=1)=='agy_blocked'
+    calls=read_calls(home)
+    assert len(calls)==3 and calls[-1]['model']=='--model=claude-opus-5-5-high'

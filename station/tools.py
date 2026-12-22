@@ -81,7 +81,7 @@ LIFE_TOOLS: list[dict] = [
             "new/switch/close may carry a short context into the thread you go to, the way you would brief someone "
             "taking over. main is your everyday thread and cannot be closed. "
             "model: inspect or change a thread's provider/model/effort/fallback without switching. "
-            "No override means the global model configuration; model selection and failover state are per thread. "
+            "On main only effort or inherit may change; provider, model and fallback come from station.yaml. Child threads may override routes. "
             "view: inspect or change hidden board names/tags on the current thread or an id without switching. "
             "new/switch also accept hide_boards/hide_tags. Lists replace that field; [] clears it. "
             "New threads start with no hidden panels; hiding is not inherited from the parent. "

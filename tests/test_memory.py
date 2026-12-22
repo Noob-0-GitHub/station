@@ -372,9 +372,9 @@ def test_tests_cannot_reach_the_network():
 def test_falling_asleep_indexes_memory(root, monkeypatch):
     FakeEmbeddings(monkeypatch)
     life = make(root, [[use("register", "r", name="Lin")], [use("diary", "d", action="write", text="I like the sea.")],
-                       [{"type": "text", "text": "good night"}]])
+                       [use('schedule', 's', action='sleep')]])
     life.cfg["secrets"]["dir"] = str(root / "keys")
-    life.run(max_calls=3)  # the third reply ends the turn: Station sleeps and indexes before waiting
+    life.run(max_calls=3)  # only explicit sleep indexes the diary
     mem = Memory(root, life.cfg, life.store.ledger, home=life.home)
     hits, _ = mem.search("sea", kind="diary")
     assert hits and "I like the sea." in hits[0]["text"]
@@ -383,7 +383,7 @@ def test_falling_asleep_indexes_memory(root, monkeypatch):
 def test_memory_problems_never_stop_the_loop(root, monkeypatch):
     FakeEmbeddings(monkeypatch, fail=True)
     life = make(root, [[use("register", "r", name="Lin")], [use("diary", "d", action="write", text="x")],
-                       [{"type": "text", "text": "night"}]])
+                       [use('schedule', 's', action='sleep')]])
     life.cfg["secrets"]["dir"] = str(root / "keys")
     life.run(max_calls=3)
     errors = [json.loads(line) for line in (root / "state" / "errors.jsonl").read_text().splitlines()]

@@ -30,6 +30,8 @@ NOTICE_KEY = "model-fallback"
 def thread_config(cfg: dict, state: dict, tid: str | None = None) -> dict:
     tid = tid or state.get("current", "main")
     override = state.get("threads", {}).get(tid, {}).get("model_override") or {}
+    if tid == "main":
+        override = {k: v for k, v in override.items() if k == "effort"}
     return {**cfg, **override}
 
 
@@ -85,6 +87,14 @@ class Router:
             return False
         if inherit and fields:
             raise ValueError("inherit cannot be combined with model settings")
+        if tid == "main" and fields.keys() - {"effort"}:
+            raise ValueError("main uses the configured provider, model and fallback; only effort is adjustable")
+        native = self.life.cfg.get("provider") == "agy"
+        if native:
+            if fields.get("provider", "agy") != "agy" or "fallback" in fields:
+                raise ValueError("Native threads use AGY only; no custom fallback")
+            if "model" in fields:
+                fields["provider"] = "agy"
         if ("provider" in fields) != ("model" in fields):
             raise ValueError("changing a model requires both provider and model")
         for k in ("provider", "model"):
@@ -97,10 +107,16 @@ class Router:
         thread = self.life.state["threads"][tid]
         previous = thread.get("model_override") or {}
         candidate = {} if inherit else {**previous, **fields}
+        if tid == "main":
+            candidate = {k: v for k, v in candidate.items() if k == "effort"}
         config = {**self.life.cfg, **candidate}
         try:
-            for route in routes_for(config):
-                make_llm({**config, **route})
+            if native:
+                from .agy_focus import selector
+                selector(config["model"], config.get("effort"))
+            else:
+                for route in routes_for(config):
+                    make_llm({**config, **route})
         except LLMError as e:
             raise ValueError(str(e)) from None
         if candidate == previous:

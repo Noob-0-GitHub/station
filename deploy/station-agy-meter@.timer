@@ -1,0 +1,8 @@
+[Unit]
+Description=AGY shared quota history for Station %i
+[Timer]
+OnCalendar=*-*-* *:00/15:00
+AccuracySec=15s
+Persistent=true
+[Install]
+WantedBy=timers.target

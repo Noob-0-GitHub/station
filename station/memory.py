@@ -30,11 +30,13 @@ import fcntl
 import hashlib
 import json
 import math
+import os
 import re
 import sqlite3
 import time
 import uuid
 from contextlib import closing, contextmanager
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -144,14 +146,14 @@ def message_text(m: dict) -> str:
     return f"{who}: {clip(text, PART_CHARS)}"
 
 
-def chat_chunks(tid: str, messages: list[dict], final: bool) -> list[Chunk]:
+def chat_chunks(tid: str, messages: Iterable[dict], final: bool, *, previous=None, on_close=None) -> list[Chunk]:
     """Consecutive messages grouped into chunks of about CHUNK_CHARS. Without `final`,
     the last unfinished chunk is left out (it is the part still in the AI's context)."""
     title = f"conversation, thread {tid}"
     out: list[Chunk] = []
     buf: list[str] = []
     size = 0
-    last: float | None = None
+    last: float | None = previous
     start: float | None = None
     for m in messages:
         text = message_text(m)
@@ -167,17 +169,19 @@ def chat_chunks(tid: str, messages: list[dict], final: bool) -> list[Chunk]:
         if size >= CHUNK_CHARS:
             out.append(Chunk("chat", title, "\n".join(buf), start))
             buf, size = [], 0
+            if on_close is not None:
+                on_close(last)
     if buf and final:
         out.append(Chunk("chat", title, "\n".join(buf), start))
     return out
 
 
-def read_jsonl(path: Path) -> list[dict]:
+def _messages(stream):
     """A thread's messages, each once. A thread file keeps its whole history: after each
     compaction marker comes the new conversation, whose first `carried` messages repeat
     (or summarize) what was already there, so they are skipped."""
-    rows, skip = [], 0
-    for line in path.read_text().splitlines():
+    skip = 0
+    for line in stream:
         if not line.strip():
             continue
         try:
@@ -189,8 +193,48 @@ def read_jsonl(path: Path) -> list[dict]:
         elif skip:
             skip -= 1
         else:
-            rows.append(row)
-    return rows
+            yield row
+
+
+def read_jsonl(path: Path) -> list[dict]:
+    with path.open('rb') as stream:
+        return list(_messages(stream))
+
+
+def _thread_tail(path, tid, cursor=None, *, awake=False):
+    """Checkpoint only after an entire chunk. Unfinished text stays in the source file."""
+    with path.open('rb') as stream:
+        st = os.fstat(stream.fileno())
+        identity = f'{st.st_dev}:{st.st_ino}'
+        offset, previous = 0, None
+        if cursor:
+            if cursor['identity'] != identity or st.st_size < cursor['size']:
+                return None  # file replaced or truncated: reconcile on full sync
+            offset, previous = cursor['offset'], cursor['previous']
+            stream.seek(max(0, offset - 4096))
+            if hashlib.sha256(stream.read(min(offset, 4096))).digest() != cursor['guard']:
+                return None
+        if awake and st.st_size - offset > 4 * 1024 * 1024:
+            return None  # never replay a large pre-upgrade history in the model loop
+        stream.seek(offset)
+
+        def complete(stamp):
+            nonlocal offset, previous
+            offset, previous = stream.tell(), stamp
+
+        def lines():
+            while stream.tell() < st.st_size:
+                line = stream.readline(st.st_size - stream.tell())
+                if not line or not line.endswith(b'\n'):
+                    break
+                yield line
+
+        chunks = chat_chunks(tid, _messages(lines()), False, previous=previous, on_close=complete)
+        stream.seek(max(0, offset - 4096))
+        guard = hashlib.sha256(stream.read(min(offset, 4096))).digest()
+        if path.stat().st_ino != st.st_ino:
+            raise OSError('thread replaced during scan')
+        return chunks, (identity, st.st_size, offset, previous, guard)
 
 
 # ---- the index --------------------------------------------------------------------
@@ -211,6 +255,8 @@ CREATE TABLE IF NOT EXISTS chunks (
 CREATE TABLE IF NOT EXISTS places (source TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (source, hash));
 CREATE INDEX IF NOT EXISTS places_hash ON places (hash);
 CREATE TABLE IF NOT EXISTS sources (source TEXT PRIMARY KEY, stamp TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS thread_cursor (source TEXT PRIMARY KEY, identity TEXT, size INTEGER,
+    offset INTEGER, previous REAL, guard BLOB);
 CREATE VIRTUAL TABLE IF NOT EXISTS chunk_fts USING fts5(text, tokenize = 'trigram');
 """
 
@@ -354,6 +400,7 @@ class Memory:
             for source in set(known) - set(current):  # deleted, or its kind was switched off
                 db.execute("DELETE FROM places WHERE source = ?", (source,))
                 db.execute("DELETE FROM sources WHERE source = ?", (source,))
+                db.execute('DELETE FROM thread_cursor WHERE source=?', (source,))
             for source, path in current.items():
                 if deadline and time.time() > deadline:
                     left += 1  # not stamped, so the next sync reads it
@@ -361,9 +408,15 @@ class Memory:
                 try:
                     st = path.stat()
                     stamp = f"{st.st_mtime_ns}:{st.st_size}"
-                    if known.get(source) == stamp:
+                    live = source.startswith('thread/')
+                    if known.get(source) == stamp and (not live or db.execute(
+                            'SELECT 1 FROM thread_cursor WHERE source=?', (source,)).fetchone()):
                         continue
-                    chunks = self.parse(source, path)
+                    if live:
+                        chunks, cursor = _thread_tail(path, path.stem)
+                        db.execute('INSERT OR REPLACE INTO thread_cursor VALUES (?,?,?,?,?,?)', (source, *cursor))
+                    else:
+                        chunks = self.parse(source, path)
                 except (OSError, ValueError) as e:
                     failed.append(f"{source}: {e}")
                     continue
@@ -385,15 +438,17 @@ class Memory:
         except Exception:  # any shape we did not expect: never store it
             raise MemError("the embeddings API returned something unexpected") from None
 
-    def _embed_pending(self, db, max_chunks: int, deadline: float | None) -> tuple[int, str | None]:
+    def _embed_pending(self, db, max_chunks: int, deadline: float | None, *, source=None) -> tuple[int, str | None]:
         import sqlite_vec
 
         if not self.kinds:
             return 0, None
         marks = ",".join("?" * len(self.kinds))
+        restrict = 'AND hash IN (SELECT hash FROM places WHERE source=?) ' if source else ''
+        params = [*self.kinds, *([source] if source else []), max_chunks]
         rows = db.execute(f"SELECT id, kind, ts, title, text FROM chunks WHERE kind IN ({marks}) "
                           f"AND id NOT IN (SELECT id FROM {self.vt}) "
-                          "ORDER BY COALESCE(ts, 0) DESC, id DESC LIMIT ?", (*self.kinds, max_chunks)).fetchall()
+                          f"{restrict}ORDER BY COALESCE(ts, 0) DESC, id DESC LIMIT ?", params).fetchall()
         done = 0
         while rows:
             batch, chars = [], 0
@@ -421,6 +476,39 @@ class Memory:
                                (r["id"], sqlite_vec.serialize_float32(v), r["kind"], float(r["ts"] or 0)))
             done += len(batch)
         return done, None
+
+    def sync_awake(self, tid: str) -> dict:
+        """Append only completed active-thread chunks; leave reconciliation to sleep."""
+        if not re.fullmatch('[a-z0-9]{1,16}', tid):
+            raise ValueError('invalid thread')
+        if not (self.mcfg['enabled'] and self.mcfg['sync_on_sleep'] and 'chat' in self.kinds
+                and 'chat' in self.mcfg['sources']
+                and self.mcfg.get('sync_awake') is True):
+            return {'disabled': True}
+        path = self.state / 'threads' / (tid + '.jsonl')
+        source = 'thread/' + tid
+        deadline = time.time() + 6
+        with self.locked(False) as got:
+            if not got:
+                return {'busy': True}
+            with closing(self.connect()) as db:
+                cursor = db.execute('SELECT * FROM thread_cursor WHERE source=?', (source,)).fetchone()
+                if not path.is_file() or path.is_symlink():
+                    return {'deferred': True}
+                tail = _thread_tail(path, tid, cursor, awake=True)
+                if tail is None:
+                    return {'deferred': True}
+                chunks, updated = tail
+                with transaction(db):
+                    db.execute("INSERT OR IGNORE INTO sources VALUES (?, 'partial')", (source,))
+                    for c in chunks:
+                        self._put(db, c, source)
+                    db.execute('INSERT OR REPLACE INTO thread_cursor VALUES (?,?,?,?,?,?)', (source, *updated))
+                cap = min(4, int(self.mcfg['sync_max_chunks']))
+                if cap < 1:
+                    return {'disabled': True}
+                embedded, error = self._embed_pending(db, cap, deadline, source=source)
+                return {'chunks': len(chunks), 'embedded': embedded, 'failed': bool(error)}
 
     def sync(self, max_chunks: int | None = None, budget: float | None = None, wait: bool = False) -> dict:
         """Read changed sources, then embed up to `max_chunks` new chunks (newest first)."""
@@ -488,6 +576,40 @@ class Memory:
                 f"SELECT c.id FROM chunks c WHERE ({like}){where} ORDER BY c.ts DESC LIMIT ?", [*pats, *args, n])
                     if r[0] not in ids]
         return ids
+
+    def activity_search(self, tid: str, hints: tuple[str, ...], *, limit: int) -> tuple[list[dict], bool]:
+        """Board fallback. No embedding calls, no raw commands, no cross-thread anchors."""
+        if 'chat' not in self.kinds or not limit:
+            return [], False
+        # Places are inserted in file order by both the full and append scans.
+        # Exclude recent source blocks even if their vectors have not arrived yet.
+        with closing(self.connect()) as db:
+            db.execute('BEGIN')
+            recent = [r[0] for r in db.execute(
+                'SELECT c.id FROM places p JOIN chunks c ON p.hash=c.hash '
+                'WHERE p.source=? ORDER BY p.rowid DESC LIMIT 6', ('thread/' + tid,))]
+            blocked = set(recent)
+            scores = {}
+            depth = max(12, 4 * limit)
+            marks = ','.join('?' * len(self.kinds))
+            for anchor in recent[:3]:
+                row = db.execute(f'SELECT embedding FROM {self.vt} WHERE id=?', (anchor,)).fetchone()
+                if not row:
+                    continue
+                nearest = db.execute(f'SELECT id FROM {self.vt} WHERE embedding MATCH ? AND k=? '
+                                     f'AND kind IN ({marks}) ORDER BY distance',
+                                     (row[0], depth + len(blocked), *self.kinds))
+                ids = [r[0] for r in nearest if r[0] not in blocked]
+                for rank, cid in enumerate(ids[:depth], 1):
+                    scores[cid] = scores.get(cid, 0) + 1 / (RRF_K + rank)
+            semantic = sorted(scores, key=lambda cid: -scores[cid])
+            # Preserve recency on ties. Only the first few words get a second vote.
+            query = ' '.join(hints[:22] + hints[:3])
+            lexical = [cid for cid in self._keyword(db, query, depth + len(blocked), self.kinds, None)
+                       if cid not in blocked]
+            slots = max(1, limit - 1)
+            chosen = list(dict.fromkeys(semantic[:slots] + lexical + semantic[slots:]))[:limit]
+        return self.cached(chosen), not semantic
 
     def has_chunks(self) -> bool:
         with closing(self.connect()) as db:

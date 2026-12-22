@@ -1,0 +1,10 @@
+[Unit]
+Description=Check Station incidents for %i
+
+[Timer]
+OnActiveSec=5s
+OnUnitActiveSec=60s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

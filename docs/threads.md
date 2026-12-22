@@ -17,6 +17,8 @@ Thread ids are automatic sequential identifiers (`t1`, `t2`, ...), not random an
 
 ## Models per thread
 
+On `main`, provider, model and fallback come exclusively from `station.yaml`. Only effort and `inherit: true` (reset effort) are adjustable with Focus. This also applies when switching back or targeting main by id. The model selection options below apply to child threads. For native AGY, use the narrower contract in `native.md`.
+
 ```json
 {"action": "new", "title": "Coding", "provider": "codex", "model": "gpt-6.1-sol", "effort": "high", "fallback": []}
 {"action": "switch", "id": "t1", "provider": "claude-subscription-directsdk-experimental", "model": "claude-opus-5-5"}

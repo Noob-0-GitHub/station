@@ -267,6 +267,8 @@ Newest last. Quotes are Anthony's words, translated.
 
 - **2026-12-13 Native capability audit.** The initial adapter and its tests covered the same narrow happy path, missing existing Station actions. Review the ordinary tool catalog on every change, including action and field lists. Use one allowlisted Station request per registered native turn alongside the dedicated alarm protocol. Keep per-thread history and early handoffs, but not cross-provider model overrides. Distinguish unpriced usage from free usage. After an interrupted turn, require offline side-effect review; do not automatically replay inputs or send messages. Telegram delivery is a separate, default-off choice. See `docs/native.md`.
 
+- **2026-12-14 Telegram capability parity.** Anthony: “Maren没法发图片又是怎么回事，Mara可以发啊”. In account + send mode use the same Telegram CLI as the ordinary agent. The private text bridge remains optional. Explicitly refresh guidance for resumed conversations. Test the actual delivery commands and restricted modes, not just the presence of a tool.
+
 - **2026-12-14 Per-instance terminal access.** Anthony requested full Bilibili access rather than a read-only bridge. Explicit `agy.execution: account` lets the native terminal operate as the unprivileged Unix user, with per-launch settings rather than a global change. The default stays sandboxed. The distinction affects all native commands, not just Bilibili. Keep the existing custom agent, host restrictions, Telegram policy and recovery guard.
 
 ## 14. Open questions and plan
@@ -313,3 +315,24 @@ Anthony: "Station is not aimed at efficiency; we prefer letting the user see mor
 Anthony also asked for "a command-line instruction that triggers an active wake". `station wake ["text"]` writes a `wake` inbox event; a sleeping loop checks for it every poll and wakes at once, skipping hooks, with the text delivered alongside. While awake it is an ordinary event. This narrows "messages never wake the AI": only this explicit request does. Planned next (design pending): random sleep, enabled by default, as part of a sleep-system rework.
 
 Revised the same day. Anthony: "Fold station wake into say as a parameter; say allows empty text, wake injects automatic text; `say --wake` is the old station wake." There is no `station wake` subcommand. `station say [text] [--wake]`: text, if any, is queued as an ordinary `message` from `unknown`; `--wake` adds a `wake` event with fixed text, which wakes a sleeping AI at once. Empty text needs `--wake` (plain empty `say` is refused, since it would deliver nothing).
+
+- **Native invocation pacing.** Anthony: “你忘了给Gemini加上那个间隔了”. The existing gap is between Station turns; one AGY print turn can perform multiple model invocations. Use PreInvocation for follow-ups so a tool batch incurs one wait, not one per command. Preview pending data after the wait, leaving durable delivery and read markers alone. Never replay an uncertain native turn.
+
+- **2026-12-15 Incident awareness.** Anthony: "Can they see their own failures?" (translated). Use per-instance health notices without starting a turn. A process restart is not evidence of successful model calls or Discord delivery. Report observed downtime only. Record human repairs explicitly via `station notify --source maintenance --key INCIDENT TEXT`; never infer who fixed what from logs.
+
+**2026-12-17 Shutdown alerts.** Anthony: "Just a brief report" (translated). Only abnormal shutdowns go to the private Discord home as compact English log lines, not recovery events. Keep delivery separate from the local-only health digest and the agent loop.
+
+- **2026-12-17 Private lounge.** Anthony: "Can existing agent mail achieve something similar?" (translated). Use a fixed local group, non-waking inbox events, and independent per-member history copies. No new service or Discord bridge; keep private mail separate.
+
+- **2026-12-18 Focus routing.** Anthony: "The main thread can switch through configuration; Focus can choose its own" (translated). All threads can adjust effort. Keep main model, provider and fallback configuration-owned. AGY uses Gemini as its base, with optional partner models on child threads and one-way preflight quota fallback. Preserve the native no-replay guard.
+- **2026-12-21 Subscription factors remeasured.** Codex 20/245 -> 20/354, Claude 20/600 -> 20/925, and agy (Neon, Hydrogen) is priced for the first time at 20/526, so the daily allowance now also applies to Maren. Method and evidence: `dev/model-pricing.md`. Existing ledger rows are not recalculated. The weekly allowance stays 17.5 on purpose: Anthony uses only the daily one and set the weekly one high enough not to trigger, instead of removing the feature.
+
+## 2026-12-20 — Shared AGY allowance vs instance spend
+
+Anthony: “你在Gemini的账号下面做更详细的统计吧，起码要能分析的程度，而且要限制大小，另外吧agy额度接入credit系统”
+
+Keep the subscription as a separate credit dimension. Snapshot both account pools and both windows independently of the life loop. Warn on the board at 80/90 percent used. Only a live provider preflight decides route availability; never infer a dollar value or charge account-wide drops to an instance. Account readings are not per-user billing. Track per-conversation usage deltas, including handoff, without rewriting historical spend. A missing or regressed baseline skips one measurement rather than repeating history.
+
+## 2026-12-21 — Activity recall and awake indexing
+
+Anthony: “Implement both phases together.” (translated). A tool-driven agent may never produce visible assistant prose. Keep ordinary visible-topic search; on stalled topics use two semantic slots from existing thread vectors and one local lexical slot. Do not force narration or inspect private reasoning. Index completed chat chunks between committed turns, not in the board renderer. Share the existing metering, storage, writer lock, source controls and sleep reconciliation. Keep both switches independently reversible. Offline temporal replay is a relevance proxy, not a live quality measurement. The Discord design discussion is out of scope.
