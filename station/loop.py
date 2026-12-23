@@ -467,7 +467,7 @@ class Life:
             return None, "Only the previous handoff comes before the kept turns; nothing was compressed."
         request = copy.deepcopy(head)
         prompt = string.Template(template("compress.md")).safe_substitute(
-            focus=f"Be sure to keep: {focus}." if focus else "", limit=cfg["max_summary_chars"])
+            focus=f"Be sure to keep: {focus}." if focus else "", limit=cfg["target_summary_chars"])
         request[-1]["content"].append(env_text(prompt))
         system, tools, messages = self.compose(request, board=False)
         try:
@@ -1197,7 +1197,7 @@ class Life:
 
     def followup_events(self) -> list[dict]:
         events = self.drain_events()
-        if (self.pending_sleep or self.state['status'] != 'registered' or self.cfg['provider'] == 'agy'
+        if (self.pending_sleep or self.state['status'] != 'registered'
                 or not (self.home / 'bin/discord').is_file()):
             return events
         try:
@@ -1372,6 +1372,12 @@ class Life:
         before = thread.get("agy", {})
         for kind, data in checkpoint.pop("_notes"):
             self.store.log(kind, **data)
+            if kind == "agy_summary_failed":
+                checkpoint["handoff_failed"] = True  # one notice per run of failures
+                if not before.get("handoff_failed"):
+                    self.notify(f"Your handoff to a new conversation failed ({data['error']}). This conversation "
+                                "continues unchanged and Station asks again before the next turn. "
+                                "Save what matters to disk in case the context gets compacted.")
         summary_usage = checkpoint.pop("_summary_usage")
         if summary_usage:
             self.record_usage(summary_usage, kind="compress")

@@ -29,7 +29,7 @@ Station keeps this result only if it is enough: it estimates the next input from
 
 1. Split the thread before the last `keep_cycles` assistant turns (default 6). A cycle is one assistant turn with all its tool calls and the message that answers them, so a tool call is never separated from its result.
 2. Ask the model for a handoff: the older part of the history, unchanged, plus one instruction (`templates/compress.md`). This reuses the cached prefix. The board is left out. `tool_choice` is `none`.
-3. Check the reply. It must be text only, not cut off by `max_tokens`, not empty, and at most `max_summary_chars` (12,000). Any tool call in the reply is never executed.
+3. Check the reply. It must be text only, not cut off by `max_tokens`, not empty, and at most `max_summary_chars` (32,000; the prompt asks for `target_summary_chars`, 20,000). Any tool call in the reply is never executed.
 4. Append a marker line `{"compaction": {"ts", "carried", "method", ...}}` to `state/threads/<thread>.jsonl`, then one environment message (compression count, where the full record is, where the terms are) and the handoff, followed by the kept turns, in one write. `Store.load_history` reads from the end of the file back to the last complete marker line, so loading costs only the live part; a marker cut by a crash does not count. `carried` is the number of messages after the marker that repeat or summarize earlier ones; memory skips them so each message is indexed once. Pruning (step 1) writes a marker the same way, so the full tool outputs stay before it.
 5. Reasoning in the kept turns is replayed as it is. If a provider rejects a request that carries old reasoning (`request` error), Station sends it once more with reasoning only on the last assistant turn (`reasoning_dropped` in the log); the file keeps everything.
 
@@ -57,7 +57,8 @@ compress:
   warn_ratio: 0.8          # one hint line at this share of the threshold
   prune_min_chars: 2000    # step 1: tool outputs longer than this become a one-line stub
   prune_target: 0.6        # step 1 is kept only if the estimate falls to this share of the threshold
-  max_summary_chars: 12000
+  target_summary_chars: 20000
+  max_summary_chars: 32000
   retry_growth: 0.1
 ```
 

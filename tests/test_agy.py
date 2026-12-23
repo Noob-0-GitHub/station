@@ -280,7 +280,7 @@ def test_incomplete_native_turn_reports_block_without_retry(fake_instance):
     life = Life(root, echo=lambda *_: None)
     assert life.run(max_calls=2) == "agy_blocked"
     assert Life(root, echo=lambda *_: None).run(max_calls=1) == "agy_blocked"
-    assert len(read_calls(home)) == 2
+    assert len(read_calls(home)) == 3  # the turn, then one request for the closing fields
     status = cli.status_text(root, life.store)
     assert "blocked" in status and "agy_in_flight" in status and "awake since" not in status
     assert "final response" in status and "unpriced" in status

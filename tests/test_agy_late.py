@@ -51,7 +51,7 @@ def test_late_sleep(fake_instance,case):
         assert state['turns']==1
     else:
         with pytest.raises(LLMError,match='invalid final response'):native.turn('hello',dict(conversation=CID,agent=native.agent),True)
-    assert len((home/'calls.jsonl').read_text().splitlines())==1
+    assert len((home/'calls.jsonl').read_text().splitlines())==(1 if case in ('late','keep','keep_empty') else 2)
 
 @pytest.mark.parametrize('case',['plain','missing','null','wrong_user','hook','stale','unknown','conflict','denied','bad_json','another_action'])
 def test_reminded_sleep(fake_instance,case):
@@ -86,4 +86,4 @@ def test_reminded_sleep(fake_instance,case):
         assert state['conversation']==CID and state['turns']==1
     else:
         with pytest.raises(LLMError,match='invalid final response'):native.turn('hello',{},True)
-    assert len((home/'calls.jsonl').read_text().splitlines())==1
+    assert len((home/'calls.jsonl').read_text().splitlines())==(1 if case in ('plain','missing','null') else 2)

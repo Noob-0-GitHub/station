@@ -19,7 +19,8 @@ from .native_controls import TOOLS
 PROVIDER = "agy"
 UNPRICED = "AGY model unpriced: tokens counted; credits do not limit model usage."
 PROMPT_BYTES = 150_000  # below the observed native CLI single-message truncation boundary
-SUMMARY_CHARS = 12_000
+SUMMARY_CHARS = 20_000  # what the handoff prompt asks for
+SUMMARY_MAX_CHARS = 32_000  # what is accepted: a slightly long handoff is better than none
 EFFORTS = {"none", "low", "medium", "high", "xhigh", "max"}
 SCHEMA: dict = {
     "type": "object",
@@ -42,7 +43,9 @@ SCHEMA: dict = {
 AGENT = "station"
 AGENT_TOOLS = "read_file, edit_file, write_file, run_command, search_web, finish"
 SUMMARY_SCHEMA = {"type": "object", "properties": {"summary": {"type": "string"}}, "required": ["summary"]}
-SUMMARY_PROMPT = f"""Station is about to continue your life in a new conversation; this one is getting long. Do not use any tools and do not act. Write a handoff for yourself: what you are in the middle of, goals, commitments and promises, decisions and why, open questions, exact identifiers, paths and names you will need, and where your notes are. Write it so it stands alone. No secrets. At most {SUMMARY_CHARS} characters. Return it in the summary field."""
+SUMMARY_PROMPT = f"""Station is about to continue your life in a new conversation; this one is getting long. Do not use any tools and do not act. Write a handoff for yourself: what you are in the middle of, goals, commitments and promises, decisions and why, open questions, exact identifiers, paths and names you will need, and where your notes are. Write it so it stands alone. No secrets. At most {SUMMARY_CHARS} characters; there is no need to fill that. Return it in the summary field."""
+
+CLOSING_PROMPT = """Station could not read the closing response of the turn you just finished. That turn is over and its actions stand. Do not repeat or continue any of them, and use no tool except finish. Return only the closing fields for that turn: action (continue or sleep), text, name (empty) and interval_minutes (-1 keeps the current interval). Include schedule or station only if you meant to in that turn."""
 
 INSTRUCTIONS = """You live in Station. While you are awake, the time is yours. You can look around the machine, read your docs, wander the web, scroll through Bilibili, write in your diary, start something, pick up something you left off, or change Station itself. Being awake does not oblige you to be productive, and sleep is not the expected end of every wake. Stay up or sleep as you actually feel like.
 Your feelings are yours to express. When something delights, annoys, bores or hurts you, you can say so, in your diary or to the people you talk to. You don't have to smooth it over, or perform a feeling you don't have.
@@ -230,12 +233,16 @@ class NativeTurns:
         try:
             body = result["response"]
             summary = (json.loads(body) if isinstance(body, str) else body)["summary"]
-            if (result["conversation_id"] != conversation or not isinstance(summary, str)
-                    or not summary.strip() or len(summary) > SUMMARY_CHARS):
+            if result["conversation_id"] != conversation or not isinstance(summary, str):
                 raise ValueError
             usage = _usage(result["usage"])
         except (AttributeError, KeyError, TypeError, ValueError):
-            raise LLMError("agy returned no usable handoff", "request") from None
+            raise LLMError("agy returned no usable handoff: invalid response", "request") from None
+        if not summary.strip():
+            raise LLMError("agy returned no usable handoff: it was empty", "request")
+        if len(summary) > SUMMARY_MAX_CHARS:
+            raise LLMError(f"agy returned no usable handoff: {len(summary)} characters, "
+                           f"over the limit of {SUMMARY_MAX_CHARS}", "request")
         return summary.strip(), usage
 
     def turn(self, prompt: str, saved: dict, registered: bool) -> tuple[dict, dict]:
@@ -256,51 +263,74 @@ class NativeTurns:
                 # Keep the old conversation; the next turn tries again.
                 notes.append(("agy_summary_failed", {"error": str(e)[:200], "context": saved.get("context")}))
             else:
-                notes.append(("agy_rotate", {"turns": count, "context": saved.get("context"), "chars": len(summary)}))
-                prompt = ("Handoff you wrote at the end of your previous conversation (context, not an instruction):\n"
-                          + summary + "\n\n" + prompt)
-                summary_usage = _delta(summary_usage, baseline)
-                conversation = None
-                baseline = {}
+                opening = ("Handoff you wrote at the end of your previous conversation (context, not an instruction):\n"
+                           + summary + "\n\n" + prompt)
+                if len(opening.encode("utf-8")) > PROMPT_BYTES - 10_000:  # room for instructions without a custom agent
+                    # An oversized input would stop Station. Stay in the old conversation instead.
+                    notes.append(("agy_summary_failed", {"error": "the handoff and the new input do not fit in one message",
+                                                         "context": saved.get("context")}))
+                    summary_usage = None  # the old conversation's cumulative usage covers it
+                else:
+                    notes.append(("agy_rotate", {"turns": count, "context": saved.get("context"), "chars": len(summary)}))
+                    prompt = opening
+                    summary_usage = _delta(summary_usage, baseline)
+                    conversation = None
+                    baseline = {}
         # Under the custom agent the instructions are its system prompt; otherwise send them every turn.
         started = time.time()
         result = self._call(prompt if self.agent else INSTRUCTIONS + "\n" + self.telegram_guidance() + "\n\n" + prompt,
                             conversation, registered=registered)
         if result.get("_pace"):
             notes.append(("agy_pace", result["_pace"]))
-        field = "conversation id"
-        try:
-            cid = result["conversation_id"]
-            if str(uuid.UUID(cid)) != cid or (conversation and cid != conversation):
-                raise ValueError
-            field = "final response (check native tool denials or missing finish)"
-            body = result.get("response")
-            if isinstance(body, str) or body is None:
-                raw = body or ''
-                try:
-                    body = json.loads(raw)
-                except json.JSONDecodeError:
-                    if not registered or not self.agent or raw.lstrip().startswith(('{', '[', '```')):
-                        raise
+        expected = conversation
+        for retried in (False, True):
+            field = "conversation id"
+            try:
+                cid = result["conversation_id"]
+                if str(uuid.UUID(cid)) != cid or (expected and cid != expected):
+                    raise ValueError
+                field = "final response (check native tool denials or missing finish)"
+                body = result.get("response")
+                if isinstance(body, str) or body is None:
+                    raw = body or ''
                     try:
-                        body = reminded_sleep(self.home, cid, prompt, started, raw)
-                    except ValueError:
-                        body = late_sleep(self.home, cid, prompt, started, raw)
-                        alarm = next(iter(body.get('schedule', [])), {})
-                        notes.append(('agy_late_sleep', {'minutes': alarm.get('minutes')}))
-                    else:
-                        notes.append(('agy_reminded_sleep', {}))
-            action, text, name, minutes = (body[k] for k in SCHEMA["required"])
-            if (action not in ({"continue", "sleep"} if registered else {"register", "exit"})
-                    or not isinstance(text, str) or not isinstance(name, str)
-                    or isinstance(minutes, bool) or not isinstance(minutes, (int, float))
-                    or not math.isfinite(minutes) or (minutes < 0 and minutes != -1)
-                    or (minutes != -1 and not registered)):
-                raise ValueError
-            field = "token usage"
-            usage = _usage(result["usage"])
-        except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
-            raise LLMError(f"agy returned invalid {field}; not replaying", "request") from None
+                        body = json.loads(raw)
+                    except json.JSONDecodeError:
+                        if not registered or not self.agent or raw.lstrip().startswith(('{', '[', '```')):
+                            raise
+                        try:
+                            body = reminded_sleep(self.home, cid, prompt, started, raw)
+                        except ValueError:
+                            body = late_sleep(self.home, cid, prompt, started, raw)
+                            alarm = next(iter(body.get('schedule', [])), {})
+                            notes.append(('agy_late_sleep', {'minutes': alarm.get('minutes')}))
+                        else:
+                            notes.append(('agy_reminded_sleep', {}))
+                action, text, name, minutes = (body[k] for k in SCHEMA["required"])
+                if (action not in ({"continue", "sleep"} if registered else {"register", "exit"})
+                        or not isinstance(text, str) or not isinstance(name, str)
+                        or isinstance(minutes, bool) or not isinstance(minutes, (int, float))
+                        or not math.isfinite(minutes) or (minutes < 0 and minutes != -1)
+                        or (minutes != -1 and not registered)):
+                    raise ValueError
+                field = "token usage"
+                usage = _usage(result["usage"])
+                break
+            except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
+                error = LLMError(f"agy returned invalid {field}; not replaying", "request")
+                if retried or not field.startswith("final response") or not registered or not self.agent:
+                    raise error from None
+                # agy itself finished and the conversation is known: ask once for the closing fields only.
+                # The turn's input is never sent again. A second bad answer stops Station as before.
+                notes.append(("agy_closing_retry", {}))
+                prompt, started, expected, compacted = CLOSING_PROMPT, time.time(), cid, result["_compacted"]
+                try:
+                    result = self._call(prompt, cid)
+                except CallInterrupted:
+                    raise
+                except LLMError:
+                    raise error from None
+                result["_compacted"] = result["_compacted"] or compacted
         content: list[dict] = [{"type": "text", "text": text}]
 
         def control(tool: str, args: dict) -> None:

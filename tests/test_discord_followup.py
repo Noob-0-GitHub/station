@@ -1,13 +1,15 @@
 import json
+import pytest
 from types import SimpleNamespace
 from station.loop import Life
 from station.runner import Runner
 
 
-def test_discord_after_tools_and_text(tmp_path):
+@pytest.mark.parametrize('provider',['codex','agy'])
+def test_discord_after_tools_and_text(tmp_path,provider):
     life=object.__new__(Life)
     life.home=tmp_path
-    life.cfg={'provider':'codex','pace':{'gap_seconds':60},'runner':{'user':None}}
+    life.cfg={'provider':provider,'pace':{'gap_seconds':60},'runner':{'user':None}}
     life.runner=Runner(tmp_path)
     life.state={'status':'registered','current':'main'}
     life.pending_sleep=life.pending_switch=False

@@ -91,7 +91,8 @@ DEFAULTS: dict = {
         "prune_min_chars": 2000,
         # ... and keep that alone if the estimated context drops to this share of threshold_tokens.
         "prune_target": 0.6,
-        "max_summary_chars": 12000,  # a longer handoff is rejected
+        "target_summary_chars": 20000,  # the length the handoff prompt asks for
+        "max_summary_chars": 32000,  # a longer handoff is rejected
         "retry_growth": 0.1,  # after a failed automatic compression, wait until the context grows by this much
     },
     "errors": {

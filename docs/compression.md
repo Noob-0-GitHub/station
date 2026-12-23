@@ -38,7 +38,7 @@ A good handoff says what the thread is for, where you are, what you did and what
 
 ## When it fails
 
-If the handoff is empty, cut off, too long (over 12,000 characters) or calls a tool, nothing changes and you are told why (when you asked) or Station tries again later (when automatic).
+If the handoff is empty, cut off, too long (you are asked for at most 20,000 characters; up to 32,000 is accepted) or calls a tool, nothing changes and you are told why (when you asked) or Station tries again later (when automatic).
 
 ## Nothing is lost
 
