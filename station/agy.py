@@ -13,6 +13,7 @@ import uuid
 import time
 
 from .agy_pace import communicate
+from .diag import record
 from .llm import CallInterrupted, LLMError
 from .native_controls import TOOLS
 
@@ -190,15 +191,20 @@ class NativeTurns:
         env = {"HOME": home, "USER": pwd.getpwuid(os.geteuid()).pw_name, "LANG": "C.UTF-8",
                "PATH": f"{home}/bin:{home}/.local/bin:/usr/local/bin:/usr/bin:/bin"}
         data = json.dumps({"event": "user", "message": {"role": "user", "content": prompt}}, ensure_ascii=False)
+        trace: dict = {}
+        about = {"purpose": "turn" if registered else "other", "resumed": bool(conversation),
+                 "model": self.model, "effort": self.effort, "prompt_bytes": len(prompt.encode("utf-8"))}
         try:
             gap = self.gap if registered and self.execution == "account" else 0
             out, stats = communicate(args, self.home, env, data + "\n", self.timeout, gap,
-                                     self.telegram in ("collect", "send"))
+                                     self.telegram in ("collect", "send"), trace)
         except subprocess.TimeoutExpired:
+            record(self, "agy_call", outcome="timeout", **about, **trace)
             raise LLMError("agy turn timed out; side effects may already have happened", "request") from None
-        except OSError:
+        except OSError as e:
+            record(self, "agy_call", outcome=type(e).__name__, **about, **trace)
             raise LLMError("could not start or read the agy subprocess", "config") from None
-        result, context, compacted = None, 0, False
+        result, context, compacted, steps = None, 0, False, {}
         for line in out.splitlines():
             try:
                 frame = json.loads(line)
@@ -209,6 +215,8 @@ class NativeTurns:
             step = frame.get("step_update") if frame.get("event") == "step_update" else None
             if isinstance(step, dict):
                 kind = str(step.get("step_type") or "").lower()
+                if len(steps) < 30 or kind[:40] in steps:
+                    steps[kind[:40]] = steps.get(kind[:40], 0) + 1
                 if "checkpoint" in kind or "compact" in kind:
                     compacted = True
                 u = step.get("usage")
@@ -218,8 +226,12 @@ class NativeTurns:
                         context = n  # the latest model step's prompt size = live context
             if frame.get("event") == "result":
                 result = frame.get("result")
-        if (stats["code"] != 0 or not isinstance(result, dict) or result.get("status") != "SUCCESS"
-                or result.get("finished_reason")):
+        ended = result if isinstance(result, dict) else {}
+        failed = stats["code"] != 0 or ended.get("status") != "SUCCESS" or bool(ended.get("finished_reason"))
+        record(self, "agy_call", outcome="incomplete" if failed else "ok", **about, **trace, context=context,
+               compacted=compacted, step_updates=steps, status=str(ended.get("status"))[:40],
+               finished_reason=str(ended.get("finished_reason") or "")[:80])
+        if failed:
             # Raw stdout/stderr may include credentials or tool output. Never log either.
             raise LLMError("agy did not report a completed turn; verify login, conversation and side effects", "request")
         return {**result, "_pace": stats if gap > 0 else None, "_context": context, "_compacted": compacted}
@@ -316,7 +328,10 @@ class NativeTurns:
                 field = "token usage"
                 usage = _usage(result["usage"])
                 break
-            except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
+            except (AttributeError, KeyError, TypeError, ValueError, OverflowError) as e:
+                raw = result.get("response")
+                record(self, "closing_invalid", field=field.split(" (")[0], error=type(e).__name__, retry=retried,
+                       response_type=type(raw).__name__, chars=len(raw) if isinstance(raw, str) else None)
                 error = LLMError(f"agy returned invalid {field}; not replaying", "request")
                 if retried or not field.startswith("final response") or not registered or not self.agent:
                     raise error from None

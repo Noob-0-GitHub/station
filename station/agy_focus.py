@@ -1,7 +1,9 @@
 """Reviewed AGY selectors. Never turn a native thread into a different provider."""
 import json
 import subprocess
+import time
 
+from .diag import record
 from .llm import LLMError
 
 STANDARD = ("low", "medium", "high")
@@ -24,6 +26,8 @@ def selector(model, effort):
 
 def fetch(agy):
     """Read subscription availability without starting or resuming a conversation."""
+    from .agy_meter import parse
+    started, outcome, extra = time.monotonic(), "ok", {}
     try:
         result = subprocess.run([agy.command, "usage", "--json"], cwd=agy.home,
                                 env={"HOME": str(agy.home), "LANG": "C.UTF-8",
@@ -33,9 +37,19 @@ def fetch(agy):
         data = json.loads(result.stdout)
         if data["status"] != "SUCCESS":
             raise ValueError
-        return data['response'] if isinstance(data['response'],str) else None
-    except (OSError, subprocess.SubprocessError, KeyError, ValueError, TypeError, AttributeError):
+        text = data['response'] if isinstance(data['response'],str) else None
+        pools = parse(text)
+        extra = {"left": {k: {w: v["remaining"] for w, v in p.items()} for k, p in pools.items()}}
+        if "gemini" not in pools:
+            outcome = "unparsed"
+        return text
+    except (OSError, subprocess.SubprocessError, KeyError, ValueError, TypeError, AttributeError) as e:
+        outcome = type(e).__name__  # TimeoutExpired, CalledProcessError, JSONDecodeError, ...
+        if isinstance(e, subprocess.CalledProcessError):
+            extra = {"code": e.returncode}
         return None
+    finally:
+        record(agy, "quota_check", outcome=outcome, seconds=round(time.monotonic() - started, 2), **extra)
 
 
 def quota(agy):
@@ -58,6 +72,11 @@ def resolve(agy, route):
         model, effort = agy.model, agy.effort
     else:
         note = ""
-    if not pools.get("Gemini Models"):
-        raise LLMError("Gemini quota exhausted or unavailable; waiting before native execution", "quota")
+    if "Gemini Models" not in pools:
+        # No reading is not an empty quota: the lookup can time out while plenty is left.
+        error = LLMError("AGY quota check failed, so the remaining quota is unknown; checking again shortly", "quota")
+        error.quota_unknown = True
+        raise error
+    if not pools["Gemini Models"]:
+        raise LLMError("Gemini quota exhausted; waiting before native execution", "quota")
     return model, effort, note

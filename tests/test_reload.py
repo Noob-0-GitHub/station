@@ -122,7 +122,7 @@ def test_good_change_while_asleep_restarts(tmp_path, monkeypatch):
     state = life.store.load_state()
     assert state["sleep"] is not None  # the next process resumes the same sleep
     events = [e.text for e in life.inbox.peek()]
-    assert any("restarted to load your changes" in t and "mod.py" in t for t in events)
+    assert any("restarted to load changes" in t and "mod.py" in t for t in events)
     # The next process (same files, no change) resumes the sleep and does not restart again.
     nxt = Life(tmp_path, echo=lambda *_: None)
     nxt.watch_dirs = [pkg]

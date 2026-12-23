@@ -242,8 +242,10 @@ Station is installed with main Opus 5.5 and GPT-6.1 Sol fallback. station.servic
 Merge the following group into the dedicated account's workspace `~/.agents/hooks.json` without replacing other groups. Substitute the real absolute venv path. Keep the timeout above the configured gap plus 30 seconds. Do not use Telegram collection alongside a competing collector.
 
 ```json
-{"station-pace":{"PreInvocation":[{"hooks":[{"type":"command","command":"/home/gemini/station/.venv/bin/python -IB -m station.agy_pace","timeout":100}]}]}}
+{"station-pace":{"PreInvocation":[{"type":"command","command":"/home/gemini/station/.venv/bin/python -IB -m station.agy_pace","timeout":100}]}}
 ```
+
+`PreInvocation` takes a flat list of handlers. The nested `hooks` group is only for `PreToolUse` and `PostToolUse`.
 
 Requires a registered account-mode turn and positive gap. Only the Station print subprocess gets a temporary marker. Inspect `agy_pace` events: `initial` confirms the CLI invoked the hook at step zero, `waits` counts completed internal pauses, `previews` counts distinct preview items, `errors` counts Telegram operation types with errors. If `initial` is false, verify hook loading; a passing hook unit test is not proof of runtime execution. Timeout credit is limited to one additional hour per turn. No message bodies in pacing stats. To disable only the internal hook, remove that group.
 

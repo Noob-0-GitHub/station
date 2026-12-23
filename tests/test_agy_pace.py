@@ -39,7 +39,10 @@ print('done')
 """
     (inbox / 'event.json').write_text(json.dumps(dict(text='late mail', type='mail', source='test', ts=1)))
     env = dict(os.environ, HOME=str(home))
-    out, stats = communicate([sys.executable, '-IB', '-c', script], home, env, 'start\n', 1.5, .8, True)
+    out, stats = communicate([sys.executable, '-IB', '-c', script], home, env, 'start\n', 1.5, .8, True, trace := {})
+    assert trace['hook'] and [i['n'] for i in trace['invocations']] == [0, 1, 2]
+    assert trace['invocations'][1]['waited'] >= .8 and trace['invocations'][1]['previews'] == 2
+    assert 'late' not in json.dumps(trace)
     assert out.strip() == 'done' and stats['waits'] == 2 and stats['previews'] == 2
     assert (inbox / 'event.json').exists()
     assert (home / 'commands').read_text().splitlines() == ['collect --once', 'new --json'] * 2

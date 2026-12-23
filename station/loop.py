@@ -1183,7 +1183,7 @@ class Life:
                            f"code it started with until the files pass.\n{clip(out, 1500)}")
             return
         self.echo(f"· reload {names}")
-        self.inbox.put("reload", "station", f"Station restarted to load your changes to {names}.")
+        self.inbox.put("reload", "station", f"Station restarted to load changes to {names}.")
         raise Restart()
 
     # ---- main loop -------------------------------------------------------
@@ -1335,8 +1335,10 @@ class Life:
         from copy import copy
         from .agy import PROVIDER, UNPRICED, environment_prompt
         from .agy_focus import resolve, selector
+        from .diag import Diag
 
         agy = copy(agy)
+        agy.diag = Diag(self.root / "state")
         agy.model, agy.effort, note = resolve(agy, self.router.cfg)
         selected = selector(agy.model, agy.effort)
 
@@ -1623,6 +1625,8 @@ class Life:
         if kind == "quota" and self.cfg.get("provider") == "agy" and not self.state.get("agy_in_flight"):
             # Preflight checks do not start native turns. Avoid hours of overshoot after a weekly reset.
             seconds = min(seconds, 900) if not hint else seconds
+            if getattr(e, "quota_unknown", False):
+                seconds = 60 if n <= 5 else 300
         self._pause(min(seconds, cfg["max_wait_minutes"] * 60))
 
     def _model_recovered(self, failures: list) -> None:

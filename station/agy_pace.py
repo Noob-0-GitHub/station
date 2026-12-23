@@ -10,7 +10,16 @@ import tempfile
 import time
 
 
-def communicate(args, home, env, data, timeout, gap, telegram):
+def invocations(d):
+    """What the hook wrote about each model invocation of this turn; bounded, no message text."""
+    try:
+        return [json.loads(line) for line in (d / 'trace').read_text().splitlines()[:40]]
+    except (OSError, ValueError):
+        return []
+
+
+def communicate(args, home, env, data, timeout, gap, telegram, trace=None):
+    # `trace` (a dict) is filled even when the process times out or is interrupted.
     # Each print process owns its own markers. Only completed or started pauses earn time.
     with tempfile.TemporaryDirectory(prefix='.station-pace-', dir=home) as directory:
         d = Path(directory)
@@ -39,6 +48,11 @@ def communicate(args, home, env, data, timeout, gap, telegram):
                 except ProcessLookupError:
                     pass
                 raise
+            finally:
+                if trace is not None:
+                    trace.update(seconds=round(time.monotonic() - start, 2), code=proc.returncode,
+                                 hook=(d / 'initial').exists(), waits=len(list(d.glob('done-*'))),
+                                 invocations=invocations(d))
         return out, dict(code=proc.returncode, initial=(d / 'initial').exists(),
                          waits=len(list(d.glob('done-*'))), previews=len(list(d.glob('seen-*'))),
                          errors=len(list(d.glob('error-*'))))
@@ -117,8 +131,15 @@ def hook():
     n = json.load(sys.stdin)['invocationNum']
     if type(n) is not int or n < 0:
         return {}
+    began = time.time()
+
+    def trace(**data):
+        with open(d / 'trace', 'a') as f:
+            f.write(json.dumps(dict(n=n, at=round(began, 1), **data)) + '\n')
+
     if n == 0:
         (d / 'initial').touch()
+        trace()
         return {}
     gap, telegram = json.loads((d / 'config').read_text())
     marker = d / f'wait-{n}'
@@ -128,7 +149,11 @@ def hook():
         return {}
     time.sleep(gap)
     (d / f'done-{n}').touch()
-    return preview(home, d, telegram)
+    waited, before = time.time(), len(list(d.glob('seen-*')))
+    result = preview(home, d, telegram)
+    trace(waited=round(waited - began, 1), preview_seconds=round(time.time() - waited, 2),
+          previews=len(list(d.glob('seen-*'))) - before)
+    return result
 
 
 if __name__ == '__main__':
