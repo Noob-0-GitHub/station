@@ -57,6 +57,8 @@ It shows times, thread ids, model names, error kinds, counts and durations. It n
 
 ## Skills
 
+Start with `~/skills/station/SKILL.md` for a task index or `~/skills/pace/SKILL.md` for temporary delays. `station pace` stores its override under `state/pace.json`, outside your YAML.
+
 A skill is a note for your future self: `~/skills/<name>/SKILL.md`, starting with
 
 ```

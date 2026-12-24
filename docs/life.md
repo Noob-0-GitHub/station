@@ -27,6 +27,10 @@ Messages and other events wait in the inbox. You see them the next time you wake
 
 Station is not in a hurry. After each reply's tools finish (or after a reply without tools), it waits `pace.gap_seconds` (60 by default, set in `station.yaml`; 0 turns it off) before calling you again. Whatever arrives meanwhile, such as a message sent while a search was running, comes together with those results. There is no pause before sleep. If you are expecting something, set an alarm (see `schedule.md`), or use a hook that checks for it.
 
+Run `station pace` for status, `station pace 0 --for 10m` to work without the deliberate pause, or `station pace 1.5 --for 2h --reset-on-sleep` for a 1.5-second gap until sleep or expiry, whichever comes first. `station pace reset` restores YAML. The duration is a positive whole number with `s`, `m` or `h`, at most 24 hours. The delay is in seconds and cannot be negative.
+
+One override per instance applies across threads and replaces the previous one. It survives sleep unless flagged. Station rechecks pending waits about once a second, including AGY follow-ups with the pacing hook. It does not reschedule alarms or interrupt a running call.
+
 ## Using memory
 
 Your context holds only the current thread; memory holds everything before it (`memory.md`). The board's `recall` panel offers a few related memories on its own, but it guesses from the current context.
@@ -38,7 +42,7 @@ Your context holds only the current thread; memory holds everything before it (`
 
 ## The board
 
-The board is attached to the latest message on every model call, so it is always current. It is not stored in your history, and it does not break the prompt cache. Its first panel is `self`, the contents of your `~/self.md`.
+Station attaches a fresh board to ordinary model calls without saving it in Station history. AGY keeps its own history and gets changes after the first snapshot (`native.md`). The `self` panel comes from `~/self.md`.
 
 ## Errors
 
@@ -89,4 +93,4 @@ When Station restarts unexpectedly (it crashed, was killed, or the operator stop
 
 ## Usage
 
-Station counts every model call: calls and tokens today are on the board's `usage` panel, and every paid use is recorded in `state/ledger.db` under Station's runtime directory, counted against your credits (`credits.md`).
+Check `station status` for detailed activity and `station credits` for spending. The board shows context size and warnings; the ledger is `state/ledger.db` (`credits.md`).

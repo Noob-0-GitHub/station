@@ -126,6 +126,20 @@ def test_agent_file_schema_and_board_follow_the_switch(fake_instance):
     assert "## clock" not in board and "## usage" not in board and "## threads" in board
 
 
+def test_board_render_reads_current_full_view_without_resetting_turn_deltas(life):
+    bridge = Bridge(life)
+    script = life.home / "script.json"
+    script.write_text(json.dumps([result("continue"), result("continue")]))
+    assert life.run(max_calls=1) == "max_calls"
+    assert not bridge.call("board", {"action": "write", "name": "garden", "text": "plant tulips"})[1]
+    full, error = bridge.call("board", {"action": "render"})
+    assert not error and "<board>" in full and "## self" in full and "plant tulips" in full
+    assert "## clock" not in full and "## system" not in full
+    assert life.run(max_calls=1) == "max_calls"
+    prompt = read_calls(life.home)[-1]["prompt"]
+    assert "plant tulips" in prompt and "## self" not in prompt
+
+
 def test_off_by_default(fake_instance):
     root, home = fake_instance
     life = Life(root, echo=lambda *_: None)

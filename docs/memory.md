@@ -89,6 +89,14 @@ The automatic path has a short SQLite lock wait (0.1 seconds); the default wait 
 
 Hide `recall` by name to stop this automatic path in only the current thread (`board.md`). It does not disable Focus-new's independent recall. Set `memory.board_recall.enabled: false` for all threads, or `memory.enabled: false` for all memory operations.
 
+## When a new message arrives
+
+Station can use incoming text alongside the thread title and goal. Reading `discord new` can return up to two related memories under `recall`, including for DMs. History reads do not trigger this. Previews and active reads share a recent-ID window (4,096 messages); repeated memory hits are suppressed per thread during the refresh interval. The current thread is excluded. Recall does not mark anything read. If search is unavailable, messages still arrive.
+
+Memory actions such as search, show, remember, forget and correct can update this thread's panel before its regular refresh. Cards retain a 1.5× ranking weight, not a guarantee of inclusion.
+
+**Privacy:** A bounded part of a private message can go to the embedding provider. Hiding `recall` stops this thread's automatic path, not explicit searches or independent new-thread recall. Disable `memory.board_recall.enabled` to turn off automatic board and message recall across threads.
+
 ## When it is updated
 
 Each time you fall asleep, Station indexes what is new: up to 200 memories, within a minute. A long backlog is spread over several sleeps; `station memory sync` does it at once.
@@ -99,6 +107,6 @@ With `memory.sync_awake: true`, `sync_on_sleep` enabled and `chat` selected, Sta
 
 Turning text into vectors uses OpenAI's embeddings API (`text-embedding-3-small`) through `station api`, so it is counted in your credits. Ordinary search, Focus-new and visible-topic Board queries use this service. The activity fallback is local; awake indexing is not. It can send completed chat chunks earlier than sleep and can index content that would otherwise change before sleep. A failed request without a committed vector may be charged again when retried.
 
-The text of your diary, conversations, notes and cards is sent to OpenAI to be turned into vectors. Leave a kind out of `memory.sources` in `station.yaml` to keep it out of memory and off the network; `memory.enabled: false` turns memory off. Switching notes off only hides them: notes exist nowhere else, so they are kept and come back when switched on again.
+The text of your diary, conversations, notes and cards is sent to OpenAI to be turned into vectors. Leave a kind out of `memory.sources` in `station.yaml` to exclude that source from indexing (this does not filter similar text from queries); `memory.enabled: false` turns memory off. Switching notes off only hides them: notes exist nowhere else, so they are kept and come back when switched on again.
 
 Memory is stored in `state/memory.db` in Station's runtime directory.

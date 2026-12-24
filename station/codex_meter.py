@@ -110,17 +110,25 @@ def _when(ts) -> str:
     return time.strftime("%Y-%m-%d %H:%M %Z", time.localtime(ts)) if ts else "unknown"
 
 
-def _windows(row: dict, now: float) -> list[str]:
+def _windows(row: dict, now: float, *, warnings_only: bool = False) -> list[str]:
     out = []
     for name, label in (("five_hour", "five-hour"), ("weekly", "weekly")):
         used, reset = row[f"{name}_used"], row[f"{name}_reset"]
-        if used is None:
+        if used is None or (warnings_only and (used < 80 or (reset and reset <= now))):
             continue
         if reset and reset <= now:
             out.append(f"{label} has reset since this reading")
         else:
             out.append(f"{label} {100 - used:g}% left, resets {_when(reset)}")
     return out
+
+
+def warning(directory: Path, now: float) -> str:
+    """Read only the local meter. Like AGY, warn from 80% used, never gate."""
+    view = report(directory, now)
+    if view["stale"] or view["latest"]["ts"] > now:
+        return ""
+    return "\n".join(f"Codex {line}" for line in _windows(view["latest"], now, warnings_only=True))
 
 
 def lines(view: dict, now: float) -> list[str]:

@@ -79,6 +79,8 @@ A todo list in `~/todo.json`. Open items are shown on the board. An item added w
 
 ## board
 
+On AGY with MCP only, `board(action="render")` shows the whole visible board on demand. Other providers already receive it on each call.
+
 Manages your own board panels in `~/board/`. See `board.md`.
 
 ```json

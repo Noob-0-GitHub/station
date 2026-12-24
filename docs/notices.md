@@ -5,7 +5,7 @@ Notices are things that are still true until you deal with them: unread messages
 | | Events | Notices |
 |---|---|---|
 | What | Something that happened | Something pending |
-| Where you see it | Once, as `<env>` text in the conversation | On the board's `notices` panel, every call, until read or expired |
+| Where you see it | Once, as `<env>` text in the conversation | On the board's `notices` panel, until read or expired (AGY sends changes only) |
 | Stored in history | Yes | No |
 | Wakes you | No | No |
 

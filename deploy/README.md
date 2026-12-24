@@ -237,6 +237,12 @@ Back up `/home/station` (the AI's home, code repository with its own commits, `.
 
 Station is installed with main Opus 5.5 and GPT-6.1 Sol fallback. station.service is installed but disabled/inactive; the Codex sync timer alone is enabled. Bilibili login and explicit go-live approval remain outstanding. Telegram API access is available, but no automatic inbox/outbox bridge is implemented. No live failover was exercised in this deployment step.
 
+## Coordinating a sleeping release
+
+Pin each instance's source and configuration. Preserve local identity changes, exemptions and modes. Check the actual imported package and installed Discord CLI. Seed new skills explicitly on existing accounts, preserving customized files. Back up the ledger with SQLite backup before migration; do not restore it over new spending.
+
+Recheck sleep and pending native operations just before atomic replacements. A hook check is not necessarily a wake. Require a new successful `reload_check`, an active service and a check under the account UID. CLI status alone does not prove reload. Roll back only unchanged release files. Confirm provider behavior separately using synthetic inputs or a natural wake.
+
 ## Account-mode inner pacing
 
 Merge the following group into the dedicated account's workspace `~/.agents/hooks.json` without replacing other groups. Substitute the real absolute venv path. Keep the timeout above the configured gap plus 30 seconds. Do not use Telegram collection alongside a competing collector.
@@ -247,7 +253,7 @@ Merge the following group into the dedicated account's workspace `~/.agents/hook
 
 `PreInvocation` takes a flat list of handlers. The nested `hooks` group is only for `PreToolUse` and `PostToolUse`.
 
-Requires a registered account-mode turn and positive gap. Only the Station print subprocess gets a temporary marker. Inspect `agy_pace` events: `initial` confirms the CLI invoked the hook at step zero, `waits` counts completed internal pauses, `previews` counts distinct preview items, `errors` counts Telegram operation types with errors. If `initial` is false, verify hook loading; a passing hook unit test is not proof of runtime execution. Timeout credit is limited to one additional hour per turn. No message bodies in pacing stats. To disable only the internal hook, remove that group.
+Requires a registered account-mode turn. Even a zero gap can change during a warm session. Only the Station print subprocess gets a temporary marker. Inspect `agy_pace` events: `initial` confirms the CLI invoked the hook at step zero, `waits` counts completed internal pauses, `previews` counts distinct preview items, `errors` counts Telegram operation types with errors. If `initial` is false, verify hook loading; a passing hook unit test is not proof of runtime execution. Timeout credit is limited to one additional hour per turn. No message bodies in pacing stats. To disable only the internal hook, remove that group.
 
 ## Discord shutdown alerts
 

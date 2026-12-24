@@ -193,6 +193,7 @@ def test_status_command(tmp_path, capsys):
     assert main(["--root", str(tmp_path), "status"]) == 0
     out = capsys.readouterr().out
     assert "Station: never started" in out
+    assert "model today" in out and "state/ uses" in out and "MB" in out
     assert "FALLBACK" in out and "auth: token expired" in out
     assert "Credits: daily 0.00/5" in out and "Notices unread: 1" in out and "Errors in 24 h: 1" in out
     assert main(["--root", str(tmp_path), "status", "--json"]) == 0

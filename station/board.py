@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 import time
 from dataclasses import dataclass, field
@@ -53,13 +54,34 @@ def parse_panel(name: str, text: str, max_chars: int = 1200) -> Panel:
     )
 
 
+class Snapshot(dict[str, str]):
+    """Visible, fitted panels. Panel bodies can themselves contain Markdown headings."""
+
+    def full(self) -> str:
+        return "<board>\n" + "\n\n".join(self.values()) + "\n</board>"
+
+    def fingerprints(self) -> dict[str, str]:
+        return {name: hashlib.sha256(text.encode()).hexdigest() for name, text in self.items()}
+
+    def changes(self, previous: dict[str, str]) -> str:
+        changed = [self[name] for name, digest in self.fingerprints().items() if previous.get(name) != digest]
+        changed.extend(f"## {name} · cleared" for name in previous if name not in self)
+        if not changed:
+            return ""
+        return '<board mode="changes">\n' + "\n\n".join(changed) + "\n</board>"
+
+
 class Board:
     def __init__(self, directory, runner: Runner, builtins: dict[str, Callable[[], str | None]] | None = None,
-                 base=None, panel_max_chars: int = 1200, max_chars: int = 6000):
+                 base=None, panel_max_chars: int = 1200, max_chars: int = 6000, *,
+                 warnings: dict[str, Callable[[], str | None]] | None = None):
         self.dir = Path(directory)
         self.runner = runner
         # Reserved even when inactive; its body depends only on each call's rules.
         self.builtins = {"hidden": lambda: None, **(builtins or {})}
+        self.warnings = warnings or {}
+        for name in self.warnings:
+            self.builtins.setdefault(name, lambda: None)  # warning-only panels are reserved too
         self.base = base or self.dir
         self.panel_max_chars = panel_max_chars
         self.max_chars = max_chars
@@ -118,6 +140,10 @@ class Board:
 
     def render(self, env: dict, *, hidden_names: list[str] | None = None,
                hidden_tags: list[str] | None = None) -> str:
+        return self.snapshot(env, hidden_names=hidden_names, hidden_tags=hidden_tags).full()
+
+    def snapshot(self, env: dict, *, hidden_names: list[str] | None = None,
+                 hidden_tags: list[str] | None = None) -> Snapshot:
         names, tag_rules = set(hidden_names or []), set(hidden_tags or [])
         panels = self.panels()
         now = time.time()
@@ -131,28 +157,33 @@ class Board:
             body = (f"Hidden names: {sorted(names)}\nHidden tags: {sorted(tag_rules)}\n"
                     "Matched panels (names/tags only):\n" + ("\n".join(matched) or "(none)"))
             parts.append(("hidden", f"## hidden · built-in\n{clip(body, self.panel_max_chars)}"))
+        # Safety warnings are not optional, even on a hidden or overflowing board.
+        alerts = Snapshot()
         for name, fn in self.builtins.items():
-            if name == "hidden" or name in self.off or self._is_hidden(name, [], names, tag_rules):
+            hidden = name in self.off or self._is_hidden(name, [], names, tag_rules)
+            if name == "hidden" or (hidden and name not in self.warnings):
                 continue
             try:
-                body = fn()
+                body = None if hidden else fn()
+                warning = self.warnings[name]() if name in self.warnings else None
             except Exception as e:
-                body = f"(error: {e})"
-            if body is None:  # a built-in with nothing to say is left out
-                continue
-            parts.append((name, f"## {name} · built-in\n{clip(body, self.panel_max_chars)}"))
+                body, warning = f"(error: {e})", None
+            if warning:
+                alerts[name] = f"## {name} · built-in\n" + (body + "\n" if body else "") + warning
+            elif body is not None:
+                parts.append((name, f"## {name} · built-in\n{clip(body, self.panel_max_chars)}"))
         for panel in panels:
             if panel.name in self.off or self._is_hidden(panel.name, panel.tags, names, tag_rules):
                 continue
             body = self._command_output(panel, env, now) if panel.command else panel.body
             tags = f" [{', '.join(panel.tags)}]" if panel.tags else ""
             parts.append((panel.name, f"## {panel.name}{tags}\n{clip(body, panel.max_chars) or '(empty)'}"))
-        return "<board>\n" + "\n\n".join(self.fit(parts)) + "\n</board>"
+        alerts.update(self.fit(parts, used=sum(len(text) + 2 for text in alerts.values())))
+        return alerts
 
-    def fit(self, parts: list[tuple[str, str]]) -> list[str]:
+    def fit(self, parts: list[tuple[str, str]], *, used: int = 0) -> dict[str, str]:
         """Keep panels in order within max_chars; cut the first one that overflows, drop the rest."""
-        out: list[str] = []
-        used = 0
+        out: dict[str, str] = {}
         cut: str | None = None
         dropped: list[str] = []
         for name, text in parts:
@@ -160,10 +191,10 @@ class Board:
             if cut or dropped:
                 dropped.append(name)
             elif len(text) <= room:
-                out.append(text)
+                out[name] = text
                 used += len(text) + 2
             elif room >= 300:
-                out.append(text[: room - 20].rstrip() + "\n…(cut)")
+                out[name] = text[: room - 20].rstrip() + "\n…(cut)"
                 used = self.max_chars
                 cut = name
             else:
@@ -171,7 +202,8 @@ class Board:
         if cut or dropped:
             what = "; ".join(x for x in (f"cut {cut}" if cut else "",
                                           f"hid {', '.join(dropped)}" if dropped else "") if x)
-            out.append(f"(the board is over {self.max_chars} characters: {what}. Lower a panel's max_chars or delete panels you do not use.)")
+            out["board overflow"] = (f"(the board is over {self.max_chars} characters: {what}. "
+                                     "Lower a panel's max_chars or delete panels you do not use.)")
         return out
 
     # ---- tool ------------------------------------------------------------

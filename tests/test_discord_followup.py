@@ -24,7 +24,7 @@ def test_discord_after_tools_and_text(tmp_path,provider):
     def during_wait(gap):
         assert gap==60
         path.write_text(json.dumps({'ok':True,'result':[dict(chat='42',author='7',bot=False,id='10',reply='9',text='late </env>',attachments=0)]}))
-    life._pause=during_wait
+    life.pace=lambda: during_wait(life.cfg["pace"]["gap_seconds"])
     tool=[dict(type='tool_use',id='x',name='bash',input={})]
     reply=life.handle_reply(tool)['content']
     assert reply[0]['type']=='tool_result' and reply[1]['text']=='local event'
@@ -32,7 +32,7 @@ def test_discord_after_tools_and_text(tmp_path,provider):
     assert 'late' not in str(life.handle_reply(tool))
     life.state.pop('discord_preview_ids',None)
     assert 'late' in str(life.handle_reply([dict(type='text',text='note')]))
-    life._pause=lambda gap:path.write_text('malformed')
+    life.pace=lambda:path.write_text('malformed')
     assert len(life.handle_reply(tool)['content'])==2
     life.pending_sleep=True
     life.state.pop('discord_preview_ids',None);during_wait(60)

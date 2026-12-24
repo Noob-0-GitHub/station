@@ -272,6 +272,8 @@ CREATE TABLE IF NOT EXISTS chunks (
     title TEXT NOT NULL,
     text TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS message_hits (tid TEXT, cid INTEGER, expires REAL, PRIMARY KEY (tid, cid));
+CREATE TABLE IF NOT EXISTS recalled_messages (mid TEXT UNIQUE NOT NULL);
 CREATE TABLE IF NOT EXISTS places (source TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (source, hash));
 CREATE INDEX IF NOT EXISTS places_hash ON places (hash);
 CREATE TABLE IF NOT EXISTS sources (source TEXT PRIMARY KEY, stamp TEXT NOT NULL);
@@ -674,7 +676,11 @@ class Memory:
 
     def _keyword(self, db, query: str, n: int, kinds: list[str], since: float | None) -> list[int]:
         terms = [t for t in SPLIT_RE.split(query) if t]
-        long_terms = [t for t in terms if len(t) >= 3]
+        # Keep exact phrases, but also let an unsegmented Chinese sentence
+        # vote for matching substrings using the same terms as excerpt().
+        from .excerpt import terms as excerpt_terms
+        grams = [t for t in excerpt_terms(query) if not t.isascii()]
+        long_terms = list(dict.fromkeys(t for t in terms + grams if len(t) >= 3))
         short = [t for t in terms if len(t) == 2]
         where = f" AND c.kind IN ({','.join('?' * len(kinds))})"
         args: list = list(kinds)
@@ -687,6 +693,11 @@ class Memory:
             ids += [r[0] for r in db.execute(
                 f"SELECT c.id FROM chunk_fts f JOIN chunks c ON c.id = f.rowid WHERE chunk_fts MATCH ?{where} "
                 f"ORDER BY f.rank LIMIT ?", [expr, *args, n])]
+        if not ids and grams:
+            # A two-character name embedded in a sentence may share no trigram.
+            # Bound this last resort: unlike the trigram query it scans the corpus.
+            pairs = dict.fromkeys(piece[i:i + 2] for piece in grams for i in range(len(piece) - 1))
+            short = list(dict.fromkeys(short + list(pairs)[-12:]))
         if short:  # trigrams need 3 characters; two-character words (common in Chinese) use LIKE
             like = " OR ".join("c.text LIKE ? ESCAPE '\\'" for _ in short)
             pats = ["%" + t.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%" for t in short]
@@ -731,6 +742,18 @@ class Memory:
             chosen = self._select(db, {c: 9.0 ** -i for i, c in enumerate(order)}, limit)
         return self.cached(chosen), not semantic
 
+    def fresh_messages(self, incoming):
+        """Claim globally unique Discord snowflakes across CLI and loop before spending.
+
+        Persist IDs only, in a bounded recent window. Never hold a lock over HTTP.
+        """
+        with closing(self.connect()) as db, transaction(db):
+            fresh = [(mid, text) for mid, text in incoming if mid is None or db.execute(
+                "INSERT OR IGNORE INTO recalled_messages VALUES (?)", (mid,)).rowcount]
+            db.execute("DELETE FROM recalled_messages WHERE rowid <= "
+                       "(SELECT rowid FROM recalled_messages ORDER BY rowid DESC LIMIT 1 OFFSET 4096)")
+            return fresh
+
     def has_chunks(self) -> bool:
         with closing(self.connect()) as db:
             return db.execute("SELECT 1 FROM chunks LIMIT 1").fetchone() is not None
@@ -757,7 +780,7 @@ class Memory:
             return self._annotate(db, [rows[cid] for cid in ids if cid in rows])
 
     def search(self, query: str, limit: int = 8, kind: str | None = None,
-               since: float | None = None, timeout: float = 30) -> tuple[list[dict], str | None]:
+               since: float | None = None, timeout: float = 30, *, exclude_thread=None) -> tuple[list[dict], str | None]:
         import sqlite_vec
 
         query = query.strip()
@@ -778,14 +801,15 @@ class Memory:
             how.setdefault(cid, set()).add(why)
 
         limit = max(1, min(int(limit), 100))
-        pool = limit * (8 if self.auto else 4)
+        pool = limit * (8 if self.auto else 4) + (32 if exclude_thread else 0)
         note, vec = None, None
         try:  # the network call, before any read: the reads below then see one snapshot
             vec = self.embed([query[:8000]], what="memory search", timeout=timeout)[0]
         except (api.ApiError, MemError) as e:
             note = f"search by meaning is unavailable ({e}); these are word matches only"
         with closing(self.connect()) as db:
-            db.execute("BEGIN")
+            # Serialize only the local selection/claim, never the embedding request.
+            db.execute("BEGIN IMMEDIATE" if exclude_thread else "BEGIN")
             try:
                 if vec is not None:
                     sql = (f"SELECT id FROM {self.vt} WHERE embedding MATCH ? AND k = ? "
@@ -798,6 +822,15 @@ class Memory:
                         add(row[0], rank, "meaning")
                 for rank, cid in enumerate(self._keyword(db, query, pool, kinds, since)):
                     add(cid, rank, "words")
+                if exclude_thread and score:
+                    db.execute("DELETE FROM message_hits WHERE expires <= ?", (time.time(),))
+                    for row in db.execute("SELECT cid FROM message_hits WHERE tid=?", (exclude_thread,)):
+                        score.pop(row[0], None)
+                    # Live and archived chunks share the same canonical thread title.
+                    marks = ','.join('?' * len(score))
+                    for row in db.execute(f"SELECT id FROM chunks WHERE kind='chat' AND title=? AND id IN ({marks})",
+                                          [f"conversation, thread {exclude_thread}", *score]):
+                        score.pop(row[0])
                 if self.auto:
                     ids = self._select(db, score, limit, sqlite_vec.serialize_float32(vec) if vec is not None else None)
                 else:
@@ -806,7 +839,14 @@ class Memory:
                     f"SELECT id, kind, ts, title, text FROM chunks WHERE id IN ({','.join('?' * len(ids))})",
                     ids)} if ids else {}
                 self._annotate(db, list(rows.values()))
-            finally:
+                if exclude_thread:
+                    expires = time.time() + self.mcfg["board_recall"]["refresh_seconds"]
+                    db.executemany("INSERT INTO message_hits VALUES (?, ?, ?)",
+                                   [(exclude_thread, cid, expires) for cid in ids])
+            except BaseException:
+                db.execute("ROLLBACK")
+                raise
+            else:
                 db.execute("COMMIT")
         return [{**rows[c], "how": sorted(how[c])} for c in ids if c in rows], note
 

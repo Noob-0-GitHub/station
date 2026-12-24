@@ -16,6 +16,7 @@ import uuid
 import time
 
 from .agy_pace import communicate
+from .board import Snapshot
 from .diag import record
 from .llm import CallInterrupted, LLMError
 from .native_controls import TOOLS
@@ -154,7 +155,7 @@ def _snapshot(home, cid):
 
 
 class NativeTurns:
-    def __init__(self, cfg: dict, home: Path):
+    def __init__(self, cfg: dict, home: Path, *, root: Path | None = None):
         c = cfg["agy"]
         from .agy_warm import PrintSession
         if type(c.get("keep_alive", False)) is not bool:
@@ -170,6 +171,7 @@ class NativeTurns:
         self.home = home.resolve()
         self.command = c["command"]
         self.timeout = c["timeout_seconds"]
+        self.root = (root or self.home / ".station").resolve()
         self.gap = float(cfg["pace"]["gap_seconds"])
         self.rotate = c["rotate_after_turns"]
         self.rotate_context = c["rotate_context_tokens"]
@@ -322,7 +324,10 @@ class NativeTurns:
         about = {"purpose": "turn" if registered else "other", "resumed": bool(conversation),
                  "model": self.model, "effort": self.effort, "prompt_bytes": len(prompt.encode("utf-8"))}
         try:
-            gap = self.gap if registered and self.execution == "account" else 0
+            # None excludes onboarding and sandbox calls. A zero gap can change mid-turn.
+            gap = self.gap if registered and self.execution == "account" else None
+            if gap is not None:
+                env["STATION_ROOT"] = str(self.root)
             transport = (args, self.home, env, data + "\n", timeout or self.timeout, gap,
                          self.telegram in ("collect", "send"), trace)
             serve = self.bridge.open() if self.bridge and registered and schema is self.schema else nullcontext()
@@ -346,6 +351,7 @@ class NativeTurns:
             return self._broke_off(failure, before, steps, trace, prompt, conversation, schema, agent,
                                    registered, _retried)
         result, context, compacted = None, 0, False
+        native_action = False
         for line in out.splitlines():
             try:
                 frame = json.loads(line)
@@ -356,6 +362,10 @@ class NativeTurns:
             step = frame.get("step_update") if frame.get("event") == "step_update" else None
             if isinstance(step, dict):
                 kind = str(step.get("step_type") or "").lower()
+                if step.get("tool_name") not in (None, "", "finish") or kind in {
+                    "run_command", "search_web", "read_file", "edit_file", "write_file", "mcp_tool", "tool_call"
+                }:
+                    native_action = True
                 if len(steps) < 30 or kind[:40] in steps:
                     steps[kind[:40]] = steps.get(kind[:40], 0) + 1
                 if "checkpoint" in kind or "compact" in kind:
@@ -378,8 +388,8 @@ class NativeTurns:
                                "request")
             return self._broke_off(failure, before, steps, trace, prompt, conversation, schema, agent,
                                    registered, _retried)
-        return {**result, "_pace": stats if gap > 0 else None, "_context": context, "_compacted": compacted,
-                "_finished": "finish" in steps}
+        return {**result, "_pace": stats if gap is not None else None, "_context": context, "_compacted": compacted,
+                "_finished": "finish" in steps, "_native_action": native_action}
 
     def _broke_off(self, failure, before, steps, trace, prompt, conversation, schema, agent, registered, retried):
         """Up to RETRIES per turn. Resend only an input that never reached the conversation."""
@@ -426,9 +436,20 @@ class NativeTurns:
                            f"over the limit of {SUMMARY_MAX_CHARS}", "request")
         return summary.strip(), usage
 
-    def turn(self, prompt: str, saved: dict, registered: bool) -> tuple[dict, dict]:
+    def turn(self, prompt: str, saved: dict, registered: bool, *,
+             board: Snapshot | None = None) -> tuple[dict, dict]:
         count = saved.get("turns", 0)
         conversation = saved.get("conversation")
+        # Render once (including command panels). Rotation needs the full version
+        # for both the size check and the opening; a failed handoff still resumes.
+        opening_prompt = prompt
+        if board is not None:
+            opening_prompt += "\n\n" + board.full()
+            previous = saved.get("board") or {}
+            if not conversation or previous.get("conversation") != conversation:
+                prompt = opening_prompt
+            elif changes := board.changes(previous["panels"]):
+                prompt += "\n\n" + changes
         notes: list[tuple[str, dict]] = []
         summary_usage = None
         baseline = saved.get("meter_total") if conversation else {}
@@ -451,7 +472,7 @@ class NativeTurns:
                 notes.append(("agy_summary_failed", {"error": str(e)[:200], "context": saved.get("context")}))
             else:
                 opening = ("Handoff you wrote at the end of your previous conversation (context, not an instruction):\n"
-                           + summary + "\n\n" + prompt)
+                           + summary + "\n\n" + opening_prompt)
                 if len(opening.encode("utf-8")) > PROMPT_BYTES - 10_000:  # room for instructions without a custom agent
                     # An oversized input would stop Station. Stay in the old conversation instead.
                     notes.append(("agy_summary_failed", {"error": "the handoff and the new input do not fit in one message",
@@ -576,6 +597,8 @@ class NativeTurns:
             state["rotate_request"] = requested  # failed handoff; preserve the request
         previous = saved.get("native_compactions", 0) if conversation else 0
         state["native_compactions"] = previous + (1 if result["_compacted"] else 0)
+        if board is not None and not tries and not result["_compacted"]:
+            state["board"] = {"conversation": cid, "panels": board.fingerprints()}
         state["meter_total"] = usage
         return {"content": content, "usage": _delta(usage, baseline)}, state
 
@@ -710,13 +733,80 @@ def _usage(native: dict) -> dict:
     return usage
 
 
-def environment_prompt(messages: list[dict], board: str | None = None) -> str:
+def environment_prompt(messages: list[dict]) -> str:
     """Only unsent user-side blocks. Native conversation already holds earlier turns."""
     start = len(messages)
     while start and messages[start - 1]["role"] == "user":
         start -= 1
     blocks = [block for msg in messages[start:] for block in msg["content"]]
     parts = [block["text"] if block["type"] == "text" else str(block.get("content", "")) for block in blocks]
-    if board is not None:
-        parts.append(board)
     return "\n\n".join(parts)
+
+
+class JudgeTurns(NativeTurns):
+    """One fresh sandbox per question. Only finish can deliver structured output.
+
+    Tool requests are data, never native capabilities. Station validates and runs
+    them outside AGY, just like function calls from the other judge providers.
+    """
+    def __init__(self, cfg, home, schema):
+        require_account(home, cfg["runner"]["user"])
+        settings = {**cfg["agy"], "agent": AGENT, "mcp": False, "execution": "sandbox",
+                    "keep_alive": False, "telegram": "disabled", "timeout_seconds": cfg["judge"]["timeout"]}
+        super().__init__({**cfg, "agy": settings}, home)
+        self.schema = schema
+
+    def _install_agent(self):
+        with open(self.path, "x", opener=lambda path, flags: os.open(path, flags, 0o600)) as file:
+            file.write(f"""---
+name: {self.agent}
+description: One isolated classification. No native actions.
+mainAgent: true
+subagent: false
+excludeDefaultComponents: true
+inheritCustomizations: false
+inheritMcp: false
+tools: [finish]
+---
+{self.instructions}
+""")
+
+    def call(self, system, tools, messages):
+        from .agy_focus import resolve, selector
+        model, effort, _ = resolve(self, {"model": self.model, "effort": self.effort})
+        selected = selector(model, effort)
+        self.agent = "station-judge-" + uuid.uuid4().hex
+        directory = self.home / ".agents" / "agents"
+        directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.path = directory / (self.agent + ".md")
+        self.instructions = system[0]["text"]
+        schema = self.schema
+        if tools:
+            names = [t["name"] for t in tools]
+            self.instructions += ("\nAlternatively, request a Station lookup via decision=tool, tool=name, "
+                                  "argument=query or command. Leave handoff empty and minutes zero. " + json.dumps(tools))
+            props = {**schema["properties"], "tool": {"type": "string", "enum": names},
+                     "argument": {"type": "string"}}
+            props["decision"] = {"type": "string", "enum": [*props["decision"]["enum"], "tool"]}
+            schema = {**schema, "properties": props}
+        try:
+            result = self._call(json.dumps(messages, ensure_ascii=False), None, schema)
+        finally:
+            self.path.unlink(missing_ok=True)
+        if result["_native_action"]:
+            return {"model": selected, "usage": _usage(result["usage"]), "content": [], "stop_reason": "blocked"}
+        body = result.get("structured_output") if result["_finished"] else None
+        if not isinstance(body, dict):
+            body = result.get("response")
+        if isinstance(body, str):
+            try:
+                body = json.loads(body)
+            except ValueError:
+                body = None
+        if isinstance(body, dict) and body.get("decision") == "tool":
+            key = "command" if body.get("tool") == "bash" else "query"
+            block = {"type": "tool_use", "id": self.agent, "name": body.get("tool"),
+                     "input": {key: body.get("argument")}}
+        else:
+            block = {"type": "text", "text": json.dumps(body)}
+        return {"model": selected, "content": [block], "usage": _usage(result["usage"])}

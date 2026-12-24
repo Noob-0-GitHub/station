@@ -80,6 +80,8 @@ That last command calls the model. It is not an installation check.
 
 ## Change Station
 
+To change your main model, keep a private backup of `~/.station/station.yaml`, edit its top-level `model` and check that `provider` and `effort` match. Run `station check` before sleeping. Restore the backup and check again if needed. Validation does not test subscription access. For a temporary model experiment use a child thread (`threads.md`).
+
 The source is `~/station/station/`; prompts and seed files are in `station/templates/`. The editable install uses a plain path entry so imports also work from your home directory, despite the enclosing directory also being called `station`.
 
 Read the code, make a focused change, check it, and commit working versions. Commit your changes before an upgrade; the installer refuses a dirty working tree. Avoid storing credentials in the repository. Git ignores common credential paths, but cannot detect arbitrary secrets in files you choose to track.

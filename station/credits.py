@@ -98,7 +98,34 @@ def exempt(cfg: dict) -> tuple[str, ...]:
     return tuple(names)
 
 
+def validate_factors(cfg: dict) -> None:
+    def mapping(value, path):
+        if not isinstance(value, dict) or not all(isinstance(k, str) and k.strip() for k in value):
+            raise ValueError(f"{path} must be a mapping with nonempty string keys")
+        return value.items()
+
+    def number(value, path):
+        try:
+            if type(value) in (int, float) and math.isfinite(value) and value > 0:
+                return
+        except OverflowError:
+            pass
+        raise ValueError(f"{path} must be a positive finite number")
+
+    for key, rate in mapping(cfg.get("factor", {}), "credits.factor"):
+        path = f"credits.factor.{key}"
+        if not isinstance(rate, dict):
+            number(rate, path)
+            continue
+        if set(rate) - {"default", "models"}:
+            raise ValueError(f"{path} accepts only default and models")
+        number(rate.get("default"), f"{path}.default")
+        for model, value in mapping(rate.get("models", {}), f"{path}.models"):
+            number(value, f"{path}.models.{model}")
+
+
 def validate(cfg: dict) -> None:
+    validate_factors(cfg)
     allowances(cfg)
     exempt(cfg)
     reset_settings(cfg)
@@ -126,8 +153,15 @@ def next_reset(kind: str, now: float, cfg: dict) -> float:
                       *(daily if kind == "daily" else weekly))
 
 
-def factor(cfg: dict, key: str | None) -> float:
-    return float((cfg.get("factor") or {}).get(key or "", 1.0))
+def factor(cfg: dict, key: str | None, model: str | None = None) -> float:
+    """Resolve exact model, AGY base selector, then provider/service default."""
+    rate = cfg.get("factor", {}).get(key, 1.0)
+    if not isinstance(rate, dict):
+        return float(rate)
+    models = rate.get("models", {})
+    if key == "agy" and model and model not in models:
+        model = re.sub(r"-(?:low|medium|high|xhigh)$", "", model)
+    return float(models.get(model, rate["default"]))
 
 
 def paid(cfg: dict, key: str | None, list_usd: float | None) -> float | None:

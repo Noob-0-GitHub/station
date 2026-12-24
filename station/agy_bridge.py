@@ -36,6 +36,10 @@ def manifest() -> list[dict]:
             schema["properties"].pop("fallback")
             schema["properties"]["changes"]["items"]["enum"].remove("fallback")
             text = ("new, switch and close are checked now and happen when this turn ends, once per turn. " + text)
+        elif name == "board":
+            schema["properties"]["action"]["enum"].append("render")
+            text += (" render: read this thread's full visible board now. After the first board, "
+                     "turns include only changed panels; cleared means no longer displayed.")
         elif name == "compress":
             text = "Ask for an early handoff to a new conversation before your next turn."
         out.append({"name": name, "description": text, "inputSchema": schema})
@@ -111,6 +115,8 @@ class Bridge:
             raise ValueError("unknown Station tool or arguments")
         args = {k: v for k, v in args.items() if v is not None}
         validate(tool, args, SCHEMAS[tool])
+        if tool == "board" and args["action"] == "render":
+            return life.board.render(life.board_env(), **life.board_visibility()), False
         if tool == "compress":
             self.rotate = args.get("focus", "").strip()[:500]
             return "OK: you will be asked for a handoff before your next turn.", False

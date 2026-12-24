@@ -194,6 +194,7 @@ class Triggers:
         if not rows:
             return []
         keep = sorted(rows, key=lambda k: int(rows[k]["id"]))[-12:]
+        self.life.queue_discord_topics(rows[k] for k in keep)
         state = self.life.state
         state["discord_preview_ids"] = [*state.get("discord_preview_ids", []), *keep][-128:]
         more = f" {len(rows) - len(keep)} earlier ones are not shown." if len(rows) > len(keep) else ""

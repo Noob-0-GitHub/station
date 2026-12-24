@@ -88,5 +88,7 @@ def test_native_note(fake_instance):  # noqa: F811
     _, calls = native_script(*fake_instance, [
         station_turn("todo", dict(action="add", text="see the moon", date=today)),
         station_turn("todo", dict(action="add", text="far away", date="2999-01-01")), result("continue")])
-    assert f"note for {today}: #1 see the moon" in calls[-1]["prompt"]
+    due = f"note for {today}: #1 see the moon"
+    assert due in calls[-2]["prompt"]  # delivered when the panel changed
+    assert due not in calls[-1]["prompt"]  # a future note does not change today's panel
     assert "#2; on the board from 2999-01-01" in calls[-1]["prompt"] and "far away" not in calls[-1]["prompt"]

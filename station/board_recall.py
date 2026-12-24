@@ -58,6 +58,7 @@ class _Entry:
     key: tuple
     rows: list[dict]
     word_only: bool = False
+    references: bool = False
     topic: int | None = None
     query: str = ""  # places the excerpts; process-local, never logged
 
@@ -143,6 +144,16 @@ def _query(thread, history, limit):
     parts.extend(reversed(recent))
     query = " ".join(" ".join(parts).split())[-limit:].strip()
     return query if any(c.isalpha() for c in query) else ""
+
+
+def _message_query(thread, incoming, limit):
+    """Reserve space for both parts of the thread topic, even for long messages."""
+    topic = [_clean(thread.get(k))[:limit // 4] for k in ("title", "goal")]
+    prefix = " ".join(filter(None, topic))
+    text = " ".join(_clean(body) for _, body in incoming[-12:]).strip()
+    if not any(c.isalpha() for c in text):
+        return ""
+    return (prefix + " " + text[-max(1, limit - len(prefix) - 1):]).strip()[-limit:]
 
 
 def _one_line(value, limit):
@@ -237,7 +248,7 @@ class BoardRecall:
         return event
 
     def prepare(self, tid, thread, history, cfg, factory, *, available, hidden=False,
-                validate_only=False) -> dict | None:
+                validate_only=False, incoming=()) -> dict | None:
         """Refresh or locally validate one thread, returning only bounded log metadata.
 
         Disabled/hidden/unavailable paths never construct Memory. Empty cached
@@ -262,29 +273,39 @@ class BoardRecall:
             if entry is not None and entry.key != settings.key:
                 self._cache.pop(tid, None)
                 entry = None
-            if validate_only or self._cooling(tid, now, settings.refresh):
+            memory = None
+            if incoming and not validate_only:
+                memory = factory()
+                if not memory.has_searchable_chunks():
+                    self._cache.pop(tid, None)
+                    return None
+                incoming = memory.fresh_messages(incoming)
+                validate_only = not incoming
+            if validate_only or (not incoming and self._cooling(tid, now, settings.refresh)):
                 if entry is not None and entry.rows:
                     ids = [row["id"] for row in entry.rows]
-                    memory = factory()
+                    memory = memory or factory()
                     validated = _rows(memory.cached(ids), settings, set(ids), entry.query)
                     by_id = {row["id"]: row for row in validated}
                     entry.rows = [by_id[cid] for cid in ids if cid in by_id]
                 return None
-            query = _query(thread, history, settings.query_chars)
+            query = (_message_query(thread, incoming, settings.query_chars) if incoming
+                     else _query(thread, history, settings.query_chars))
             topic = hash(query)  # process-local cache only; never persist query text
-            stalled = not query or (entry is not None and entry.topic == topic)
+            stalled = not incoming and (not query or (entry is not None and entry.topic == topic))
             local = stalled and 'chat' in settings.sources and cfg.get('memory', {}).get('activity_recall', True) is True
             hints = _activity(history) if local else None
             if not query and hints is None:
                 self._cache.pop(tid, None)
                 return None
-            # Mark before constructing or probing Memory: all failures and empty
-            # indexes consume the cooldown, not just successful searches.
+            # Regular topic searches, including failed attempts, consume cooldown.
+            # New deliveries bypass it once; duplicates only validate the panel.
             self._attempts[tid] = (now, settings.refresh)
             self._cache[tid] = _Entry(settings.key, [])
-            memory = factory()
-            if not memory.has_searchable_chunks():
-                return self._event(False)
+            if memory is None:
+                memory = factory()
+                if not memory.has_searchable_chunks():
+                    return self._event(False)
             searched = True
             if hints is not None:
                 results, note = memory.activity_search(tid, hints, limit=settings.limit)
@@ -292,10 +313,11 @@ class BoardRecall:
                     results = memory.cached([r['id'] for r in entry.rows])
                     note = entry.word_only
             else:
-                results, note = memory.search(query, limit=settings.limit, timeout=settings.timeout)
+                options = {"exclude_thread": tid} if incoming else {}
+                results, note = memory.search(query, limit=settings.limit, timeout=settings.timeout, **options)
             looked = " ".join(hints) if hints is not None else query
             rows = _rows(results, settings, query=looked)
-            self._cache[tid] = _Entry(settings.key, rows, bool(note), topic, looked)
+            self._cache[tid] = _Entry(settings.key, rows, bool(note), topic=topic, query=looked)
             return self._event(True, rows)
         except Exception as error:
             self._cache.pop(tid, None)
@@ -308,15 +330,22 @@ class BoardRecall:
             self._attempts[tid] = (now, interval)
             return self._event(searched, error=error)
 
-    def seed(self, tid, cfg, results, note=None, query="") -> None:
-        """Copy Focus-new structured results; invalid automatic settings are inert."""
+    def changed(self, tid, cfg, memory, cid):
+        """A committed write must not look unsuccessful if the local read fails."""
+        try:
+            self.seed(tid, cfg, memory.cached([cid]))
+        except Exception:
+            self._cache.pop(tid, None)
+
+    def seed(self, tid, cfg, results, note=None, query="", *, references=False) -> None:
+        """Copy Focus-new or tool results; invalid automatic settings are inert."""
         try:
             settings = _settings(cfg)
             if settings is None:
                 self._cache.pop(tid, None)
                 return
             rows = _rows(results, settings, query=query)
-            self._cache[tid] = _Entry(settings.key, rows, bool(note), query=query)
+            self._cache[tid] = _Entry(settings.key, rows, bool(note), references=references, query=query)
             self._attempts[tid] = (self._now(), settings.refresh)
         except Exception:
             self._cache.pop(tid, None)
@@ -334,7 +363,10 @@ class BoardRecall:
             if entry.word_only:
                 lines.append("(word matches only)")
             for row in entry.rows[:settings.limit]:
-                lines.append(f"- [{row['id']}] {row['title']} · {row['date']}: {row['corrected'] + ' ' if row['corrected'] else ''}{row['text']}")
+                body = "see search results" if entry.references else row["text"]
+                if row["corrected"]:
+                    body = row["corrected"] + " " + body
+                lines.append(f"- [{row['id']}] {row['title']} · {row['date']}: {body}")
             return "\n".join(lines)
         except Exception:
             return None

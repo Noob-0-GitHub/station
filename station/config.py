@@ -79,14 +79,12 @@ DEFAULTS: dict = {
         "poll_seconds": 1.0,
     },
     "judge": {
-        # Optional small model for wake scripts and event triggers (docs/schedule.md). Off by default:
-        # it sends the resident's chosen data to the OpenAI API and is metered like `station api`.
+        # Inherit the resident subscription, never an API key or thread fallback.
         "enabled": False,
-        "model": "gpt-5.4-nano",
+        "provider": None,  # explicit openai selects the direct Responses API
+        "model": None,
         "effort": "low",
-        "private": False,  # false: DMs, agent mail and local messages are never sent; they wake directly
-        "daily_calls": 100,
-        "daily_credits": 0.1,
+        "private": True,
         "max_output_tokens": 1000,
         "timeout": 30,
     },
@@ -227,6 +225,9 @@ DEFAULTS: dict = {
             "long_input_x": 2.0,
             "long_output_x": 1.5,
         },
+        **{name: {"input": i, "cache_read": r, "output": o,
+                  "long_context_tokens": 272000, "long_input_x": 2.0, "long_output_x": 1.5}
+           for name, i, r, o in (("gpt-6.3-astra", 8.0, 0.40, 40.0), ("gpt-6.2-sol", 2.0, 0.10, 10.0))},
         "gpt-6.1-terra": {
             "input": 1.0,
             "output": 5.0,
@@ -274,10 +275,19 @@ DEFAULTS: dict = {
         },
         # Gemini list rates checked 2026-12-21. agy reports the model with its effort as a suffix.
         # Carbon and partner models stay unpriced: they use the subscription at other rates than `factor.agy`.
-        **{f"gemini-4-{name}{effort}": {"input": i, "cache_read": r, "output": o}
-           for name, i, r, o in (("neon", 3.0, 0.15, 15.0), ("hydrogen", 1.5, 0.075, 7.5))
+        **{f"{model}{effort}": {"input": i, "cache_read": r, "output": o}
+           for model, i, r, o in (("gemini-4-neon", 3.0, 0.15, 15.0),
+                                  ("gemini-4-hydrogen", 1.5, 0.075, 7.5),
+                                  ("gemini-helium", 1.5, 0.075, 7.5))
            for effort in ("", "-low", "-medium", "-high", "-xhigh")},
         # Claude list rates checked 2026-12-21. Used when the CLI does not report its own list price.
+        "claude-sonnet-5-6": {
+            "input": 2.0,
+            "output": 10.0,
+            "cache_write_5m": 2.5,
+            "cache_write_1h": 4.0,
+            "cache_read": 0.1,
+        },
         "claude-opus-5-5": {
             "input": 4.0,
             "output": 20.0,

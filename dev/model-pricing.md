@@ -75,7 +75,7 @@ Sources: https://developers.openai.com/api/docs/models/<model> and https://platf
 
 - `gemini-4-neon`: 3 / 0.15 / 15 and `gemini-4-hydrogen`: 1.50 / 0.075 / 7.50, for every agy effort suffix. Source: https://ai.google.dev/gemini-api/docs/pricing
 
-## P0 decision, 2026-12-23 (approved, not deployed)
+## P0 decision, 2026-12-23 (implemented; rates are deployment configuration)
 
 Use normal rates only. No promotion multiplier, including the Claude holiday offer. Divide 20 by the following monthly API USD equivalents at full precision. Apply the actual provider/model pair to both resident and judge calls; store the applied factor. No historical repricing, quota changes or changes to AGY's record-only status.
 

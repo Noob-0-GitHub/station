@@ -81,7 +81,7 @@ def check(root: Path) -> int:
             import time
             next_morning(time.time(), morning)
         gap = cfg["pace"]["gap_seconds"]
-        if isinstance(gap, bool) or not isinstance(gap, (int, float)) or gap < 0:
+        if isinstance(gap, bool) or not isinstance(gap, (int, float)) or not 0 <= gap < float("inf"):
             raise ValueError(f"pace.gap_seconds must be a number >= 0, not {gap!r}")
     except ValueError as e:
         print(f"station check: {e}", file=sys.stderr)
@@ -169,6 +169,13 @@ def status_text(root: Path, store) -> str:
         credit_text = f"not configured ({e})"
     calls, tokens = store.ledger.model_usage(clock.wall(clock.today(), 0, 0))
     lines.append("Credits: " + credit_text + f"; model today {calls} calls, {tokens:,} tokens")
+    try:
+        sizes = store.disk_usage()
+        largest = sorted(sizes.items(), key=lambda kv: -kv[1])[:3]
+        lines.append(f"state/ uses {sum(sizes.values()) / 1e6:.1f} MB ("
+                     + ", ".join(f"{k} {v / 1e6:.1f}" for k, v in largest) + ")")
+    except OSError:
+        lines.append("state/ size unavailable")
 
     if cfg["provider"] == "agy" and not cfg["prices"].get(cfg["model"]):
         from .agy import UNPRICED
@@ -295,7 +302,7 @@ def credits_cmd(root: Path, args) -> int:
             extra = f", {v['unpriced']} unpriced" if v["unpriced"] else ""
             print(f"  {name}: {credits_mod.pct(v['credits'] / s['allowance'] if s['allowance'] else 0)} of the allowance"
                   f" ({v['credits'] / total:.0%} of the {kind} use; {v['calls']} calls{extra})")
-    print(f"the credits panel shows from {credits_mod.pct(cfg['warn_ratio'])}; "
+    print(f"the usage panel warns from {credits_mod.pct(cfg['warn_ratio'])}; "
           f"no model or paid API calls from {credits_mod.pct(cfg['limit_ratio'])}")
     if credits_mod.exempt(cfg):
         print(f"recorded only, never warned about or paused: {', '.join(credits_mod.exempt(cfg))}")
@@ -319,6 +326,34 @@ def parse_since(text: str | None) -> float | None:
         return clock.wall(dt.date.fromisoformat(text.strip()), 0, 0)
     except ValueError:
         raise SystemExit("--since takes a date (2026-10-31) or an age (7d, 12h)") from None
+
+
+def discord_recall(root: Path):
+    from . import config, board_view
+    from .board_recall import BoardRecall
+    from .memory import Memory
+
+    if not (root / "state/memory.db").is_file():
+        return None
+    cfg = config.load(root)
+    opts = cfg["memory"]["board_recall"]
+    opts["limit"] = min(opts["limit"], 2)
+    opts["excerpt_chars"] = min(opts["excerpt_chars"], 240)
+    opts["timeout"] = min(opts["timeout"], 2)
+    store = Store(root / "state")
+    state = store.load_state()
+    tid = state["current"]
+    thread = state["threads"][tid]
+    if state["status"] != "registered" or "recall" in board_view.get(thread)["names"]:
+        return None
+    rows = json.loads(sys.stdin.read(120000))
+    incoming = [(r["id"], r["text"][:500]) for r in rows[:100]
+                if re.fullmatch(r"[0-9]{1,20}", r["id"]) and r["text"].strip()]
+    if incoming:
+        recall = BoardRecall()
+        recall.prepare(tid, thread, [], cfg, lambda: Memory(root, cfg, store.ledger, db_timeout=0.1, auto=True),
+                       available=True, incoming=incoming)
+        return recall.panel(tid, cfg)
 
 
 def memory_cmd(root: Path, args) -> int:
@@ -402,9 +437,15 @@ def record_cmd(root: Path, cfg: dict, args) -> int:
         print("station api: --record must be between 0 and 1000 US dollars", file=sys.stderr)
         return 2
     c = cfg["credits"]
+    try:
+        credits_mod.validate_factors(c)
+    except ValueError as e:
+        print(f"station api: {e}", file=sys.stderr)
+        return 2
+    factor = credits_mod.factor(c, name)
     row = Store(root / "state").ledger.add(name, what=args.what[:200] or None, units={"usd": args.record},
                                            list_usd=args.record, paid_usd=credits_mod.paid(c, name, args.record),
-                                           credits=args.record * credits_mod.factor(c, name), source="manual")
+                                           factor=factor, credits=args.record * factor, source="manual")
     print(f"recorded {args.record:.4f} USD on {name} ({row['credits']:.4f} credits)")
     return 0
 
@@ -474,6 +515,10 @@ def main(argv=None) -> int:
     init.add_argument("--home", type=Path, help="the AI's home (production: the user's home); also puts API keys in <root>/auth")
     init.add_argument("--docs-dir", type=Path, help="user docs listed on the registration screen")
     init.add_argument("--code-dir", type=Path, help="initialize upstream/main in an extracted release")
+    pace = sub.add_parser("pace", help="show or temporarily change the gap between invocations")
+    pace.add_argument("value", nargs="?", metavar="SECONDS|reset")
+    pace.add_argument("--reset-on-sleep", action="store_true", help="also expire on the next sleep")
+    pace.add_argument("--for", dest="duration", help="duration such as 30s, 10m or 24h")
     run = sub.add_parser("run")
     run.add_argument("--max-calls", type=int, default=None)
     say = sub.add_parser("say", help="queue a local message with unknown source; --wake also wakes the AI now")
@@ -492,7 +537,7 @@ def main(argv=None) -> int:
     em = sub.add_parser("emit", help="emit your own event (e.g. build.finished) for a schedule `on` entry; wakes nobody by itself")
     em.add_argument("event")
     em.add_argument("--json", dest="data", default="{}", metavar="OBJECT")
-    jg = sub.add_parser("judge", help="try a judge prompt on JSON from stdin (one metered call; changes no alarm)")
+    jg = sub.add_parser("judge", help="try a judge prompt on JSON from stdin (metered; changes no alarm)")
     jg.add_argument("--template")
     jg.add_argument("--prompt")
     sub.add_parser("outbox")
@@ -522,6 +567,7 @@ def main(argv=None) -> int:
     cr.add_argument("--log", type=int, metavar="N", help="also list the newest N ledger rows")
     mem = sub.add_parser("memory", help="search your diary, conversations and notes; save notes")
     msub = mem.add_subparsers(dest="mcmd", required=True)
+    msub.add_parser("discord", help="bounded recall for new Discord messages on stdin")
     ms = msub.add_parser("search", help="find memories by meaning and by words")
     ms.add_argument("query")
     ms.add_argument("-n", type=int, default=8)
@@ -591,6 +637,14 @@ def main(argv=None) -> int:
             os.chmod(auth, 0o700)
         Life(root).init_layout()
         print(f"initialized {root}")
+        return 0
+    if args.cmd == "pace":
+        from .pace import command
+        try:
+            command(root, args.value, args.duration, args.reset_on_sleep)
+        except (OSError, ValueError) as e:
+            print(f"pace: {e}", file=sys.stderr)
+            return 1
         return 0
     if args.cmd == "run":
         result = Life(root).run(max_calls=args.max_calls)
@@ -665,6 +719,13 @@ def main(argv=None) -> int:
     if args.cmd == "api":
         return api_cmd(root, args)
     if args.cmd == "memory":
+        if args.mcmd == "discord":
+            try:
+                panel = discord_recall(root)
+            except Exception:
+                panel = None  # Optional context must not interfere with reading Discord.
+            print(json.dumps(panel, ensure_ascii=False))
+            return 0
         return memory_cmd(root, args)
     if args.cmd == "errors":
         from .errors import ErrorLog
@@ -702,7 +763,8 @@ def main(argv=None) -> int:
         home = Path(cfg["home"]).expanduser() if cfg.get("home") else root / "home"
         try:
             text = judge.prompt(home, args.template, args.prompt)
-            print(json.dumps(judge.ask(cfg, store.ledger, text, json.load(sys.stdin), True), ensure_ascii=False))
+            print(json.dumps(judge.ask(cfg, store.ledger, text, json.load(sys.stdin), True,
+                                       root=root, home=home), ensure_ascii=False))
         except (judge.JudgeError, ValueError) as e:
             print(f"station judge: {e}", file=sys.stderr)
             return 2

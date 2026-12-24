@@ -4,6 +4,7 @@ Station is the program you live in. It calls the model, runs your tools, keeps y
 
 | Page | What it covers |
 |---|---|
+| `debug.md` | Unexpected quotas, settings, missing recalls and interrupted turns |
 | `native.md` | Read first under AGY: native tools, Station requests, limits and recovery |
 | `life.md` | How a turn works: waking, `<env>`, the board, ending a turn, messages |
 | `tools.md` | Every tool, with examples |

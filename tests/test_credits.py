@@ -135,14 +135,18 @@ def boards(life):
     return [json.dumps(r["messages"][-1], ensure_ascii=False) for r in life.llm.requests]
 
 
-def test_panel_is_hidden_until_90_percent_then_shows_percentages(tmp_path, daily):
+def test_usage_shows_only_context_until_90_percent_then_adds_credit_percentages(tmp_path, daily):
     daily(1.0)  # each call costs ~0.20, so after the 5th call the day is at 100%
     life = life_with(tmp_path, [[use("register", "r", name="Lin")]] +
                      [[use("bash", f"b{i}", command="true")] for i in range(5)])
     life.run(max_calls=6)
     seen = boards(life)
-    assert not any("## credits" in b for b in seen[:5])
-    panel = seen[5].split("## credits · built-in")[1].split("\\n\\n")[0]
+    assert not any("## credits" in b for b in seen)
+    panels = [b.split("## usage · built-in\\n")[1].split("\\n\\n")[0].split("\\n</board>")[0] for b in seen[1:]]
+    for normal in panels[:-1]:
+        assert "context:" in normal and "\\n" not in normal
+    panel = panels[-1]
+    assert "context:" in panel
     assert "daily: 100% used" in panel and "weekly: 29% used" in panel and "$" not in panel
     assert not [n for n in life.notices.list() if (n.get("key") or "").startswith("credits")]  # none before 200%
 
@@ -259,6 +263,7 @@ def test_station_api_meters_openai_from_the_response(tmp_path, keys, monkeypatch
     assert http.requests[0].full_url == "https://api.openai.com/v1/embeddings"
     assert http.requests[0].get_header("Authorization") == "Bearer sk-test"
     row = Store(tmp_path / "state").ledger.rows(service="openai")[0]
+    assert row["factor"] == 1.0
     assert row["model"] == "text-embedding-3-small" and row["what"] == "memory test" and row["source"] == "api"
     assert row["list_usd"] == pytest.approx(500 * 0.02 / 1e6) and row["paid_usd"] == pytest.approx(row["list_usd"])
 
@@ -325,6 +330,7 @@ def test_manual_record_and_credits_commands(tmp_path, capsys, daily):
     assert main(root + ["api", "replicate", "--record", "0.5", "--what", "an image"]) == 0
     assert "1.0000 credits" in capsys.readouterr().out
     row = Store(tmp_path / "state").ledger.rows()[-1]
+    assert row["factor"] == 2.0
     assert row["source"] == "manual" and row["list_usd"] == 0.5 and row["what"] == "an image"
     assert main(root + ["api", "Model", "--record", "1"]) == 2
     assert main(root + ["api", "x", "--record", "-1"]) == 2

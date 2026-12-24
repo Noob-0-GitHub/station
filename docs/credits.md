@@ -19,7 +19,7 @@ credits:
 Reset times are local HH:MM; weekday names are lowercase. Midnight/Monday are calendar defaults, not fixed requirements. `enabled: false` explicitly disables enforcement; it is never inferred from missing allowances. Existing installs must add allowances before upgrading to this configuration-based policy.
 
 - Below **90%** of both, nothing is shown.
-- From **90%** of either, a `credits` panel is on the board with both percentages and the reset times.
+- At `credits.warn_ratio` (normally **90%**), the usage warning shows spending and reset times even if you hid routine usage.
 - At **200%** of either, Station makes no model calls and no paid API calls until that allowance resets. A notice tells you when it happened, and the first message after the reset says so too.
 
 ```bash
@@ -63,6 +63,17 @@ station api replicate --record 0.04 --what "one image"   # service, US dollars a
 
 ## How it is computed
 
-One credit is one US dollar of list price. A model call through a subscription, such as Codex, is priced as if the same tokens had gone through the API. The prices are in `station.yaml` under `prices`; `credits.factor` can weight a provider or service differently (default 1).
+Station credits = API list USD × the factor for that provider and model. Subscription calls have no per-call cash payment. `prices` supplies list rates. `credits.factor` accepts a number per provider or a mapping like this illustrative example:
+
+```yaml
+credits:
+  factor:
+    codex:
+      default: 0.06
+      models:
+        gpt-6.3-astra: 0.046
+```
+
+An exact model entry overrides the provider default. The fallback without a configured factor is 1. New entries record the factor; old credits are not recalculated and older rows may have no factor. Judges use the same accounting. An exempt provider is still recorded. These estimates are not promises about subscription limits or evidence of separate pools (`debug.md`).
 
 Every use is a row in `state/ledger.db` (SQLite): when, which service, model, the raw units (tokens, Tavily credits, seconds of audio), the list price, what was actually paid (nothing per call on a subscription), and the credits. Read it with `station credits --log` or `sqlite3`.

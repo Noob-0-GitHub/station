@@ -85,3 +85,19 @@ def test_agent_lists_its_hook_file():
     from station.agy import agent_file
     header = agent_file("x").split("---")[1]
     assert "inheritCustomizations: false\n" in header and "hooks:\n  - ../hooks.json\n" in header
+
+def test_in_turn_discord_recall(tmp_path):
+    from station.agy_pace import preview
+    d = tmp_path / 'seen'
+    d.mkdir()
+    cli = tmp_path / 'bin/discord'
+    cli.parent.mkdir()
+    row = dict(chat='42', id='123', author='2', bot=False, text='lighthouse')
+    cli.write_text("#!/bin/sh\necho '" + json.dumps(dict(ok=True, result=[row])) + "'\n")
+    cli.chmod(0o700)
+    wrapper = cli.with_name('station')
+    wrapper.write_text("#!/bin/sh\n[ \"$*\" = 'memory discord' ] || exit 1\ngrep -q lighthouse || exit 1\necho '\"blue lantern\"'\n")
+    wrapper.chmod(0o700)
+    result = preview(tmp_path, d, False)
+    assert 'blue lantern' in str(result) and 'lighthouse' in str(result)
+    assert not preview(tmp_path, d, False)

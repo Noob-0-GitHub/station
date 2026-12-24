@@ -21,9 +21,9 @@ import time
 from contextlib import closing
 from pathlib import Path
 
-SCHEMA = 1
+SCHEMA = 2
 COLUMNS = ("ts", "service", "provider", "model", "kind", "thread", "what", "units", "tokens",
-           "list_usd", "paid_usd", "credits", "source")
+           "list_usd", "paid_usd", "credits", "source", "factor")
 TABLE = """CREATE TABLE IF NOT EXISTS spend (
     id INTEGER PRIMARY KEY,
     ts REAL NOT NULL,
@@ -50,6 +50,9 @@ class Ledger:
             if db.execute("PRAGMA user_version").fetchone()[0] < SCHEMA:
                 with transaction(db):
                     db.execute(TABLE)
+                    # Check under the write lock: another process may already have upgraded.
+                    if not any(col["name"] == "factor" for col in db.execute("PRAGMA table_info(spend)")):
+                        db.execute("ALTER TABLE spend ADD COLUMN factor REAL")
                     db.execute("CREATE INDEX IF NOT EXISTS spend_ts ON spend (ts)")
                     db.execute(f"PRAGMA user_version = {SCHEMA}")
 

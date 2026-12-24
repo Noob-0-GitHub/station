@@ -356,6 +356,8 @@ def test_station_controls_keep_focus_histories_and_views_separate(fake_instance)
         station_turn("focus", dict(action="close", context="report to parent"), NEW),
         result("continue")])
     assert "Inspect Venus" in calls[2]["prompt"]
+    assert [i for i, call in enumerate(calls) if "## self" in call["prompt"]] == [1, 4]
+    assert "## hidden" in calls[3]["prompt"] and "## hidden" not in calls[4]["prompt"]
     assert "via main" in calls[4]["prompt"] and "report to parent" in calls[-1]["prompt"]
     assert [c["resume"] for c in calls] == [None, CID, CID, CID, None, CID, NEW, CID]
     state = life.store.load_state()
@@ -372,6 +374,11 @@ def test_early_handoff_retries_only_summary_and_preserves_focus(fake_instance):
     assert [c["resume"] for c in calls] == [None, CID, CID, CID, CID, None, NEW]
     assert all("observing log" in calls[i]["prompt"] for i in [2, 4])
     assert "CONTINUITY" in calls[5]["prompt"]
+    for i in (1, 5):  # first registered board and new conversation
+        assert "<board>" in calls[i]["prompt"] and "## self" in calls[i]["prompt"]
+        assert "## skills" in calls[i]["prompt"]
+    for i in (3, 6):  # failed rotation resumes old conversation; successful one resets baseline
+        assert "## self" not in calls[i]["prompt"] and "## skills" not in calls[i]["prompt"]
     assert life.store.load_state()["threads"]["main"]["agy"]["turns"] == 2
 
 

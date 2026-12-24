@@ -111,3 +111,17 @@ def test_loop_does_not_warn_or_pause_for_exempt(tmp_path, monkeypatch):
     life.credit_gate([])
     life.check_credits()
     assert life._panel_credits() is None and not life.state.get("credit_noticed")
+
+
+def test_usage_warns_only_for_current_low_codex_windows(tmp_path):
+    life = make(tmp_path, [])
+    life.cfg["provider"] = "codex"
+    life.cfg["credits"]["enabled"] = False
+    now = int(time.time())
+    for age, reset, expected in ((m.STALE + 1, now + 500, False), (5, now - 1, False), (0, now + 500, True)):
+        m.record(tmp_path / "state", now - age, {"five_hour_used": 80, "five_hour_reset": reset,
+                                               "weekly_used": 20, "weekly_reset": now + 500})
+        board = life.board.render({})
+        assert ("Codex five-hour" in board) is expected
+        assert "Codex weekly" not in board
+    assert "20% left" in board and "## credits" not in board

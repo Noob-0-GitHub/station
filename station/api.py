@@ -127,9 +127,10 @@ def request(cfg: dict, ledger, service: str, method: str, path: str, *, json_bod
         request_info.update(form or {})
         list_usd, units, model = price(cfg, service, path, request_info, body, ctype)
         c = cfg["credits"]
+        factor = credits_mod.factor(c, service)
         row = ledger.add(service, model=model, kind=path, what=what[:200] or None, units=units,
                          list_usd=list_usd, paid_usd=credits_mod.paid(c, service, list_usd),
-                         credits=(list_usd or 0.0) * credits_mod.factor(c, service), source="api")
+                         factor=factor, credits=(list_usd or 0.0) * factor, source="api")
     return Result(status, body, ctype, row)
 
 

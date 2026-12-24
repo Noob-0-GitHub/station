@@ -273,7 +273,8 @@ class Codex:
                     raise LLMError(f"{kind}: {text}", classify_text(text))
         if final is None:
             raise LLMError("stream ended without response.completed", "transient")
-        return {"output": output or final.get("output") or [], "usage": final.get("usage") or {}}
+        return {"output": output or final.get("output") or [], "usage": final.get("usage") or {},
+                "model": final.get("model") or self.model}
 
     def call(self, system: list, tools: list, messages: list, tool_choice: str | None = None) -> dict:
         body = self.build(system, tools, messages, tool_choice)
@@ -295,4 +296,5 @@ class Codex:
         }
         content = from_responses_output(result["output"])
         uses = any(b["type"] == "tool_use" for b in content)
-        return {"content": content, "usage": usage, "stop_reason": "tool_use" if uses else "end_turn"}
+        return {"content": content, "usage": usage, "model": result.get("model", self.model),
+                "stop_reason": "tool_use" if uses else "end_turn"}

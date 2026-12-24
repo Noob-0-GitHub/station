@@ -423,4 +423,6 @@ class ClaudeCode:
             out["list_usd"] = float(cost)  # the CLI's own list-price figure for this call
         long = any(a.get("stop_reason") in ("max_tokens", "model_context_window_exceeded") for a in assistants)
         stop = "tool_use" if calls else "max_tokens" if long else "end_turn"
-        return {"content": content or [{"type": "text", "text": ""}], "usage": out, "stop_reason": stop}
+        model = next(iter(by_model)) if isinstance(by_model, dict) and len(by_model) == 1 else self.model
+        return {"content": content or [{"type": "text", "text": ""}], "usage": out, "stop_reason": stop,
+                "model": model}

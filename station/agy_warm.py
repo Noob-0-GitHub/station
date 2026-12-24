@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 import time
 
-from .agy_pace import invocations, shown
+from .agy_pace import invocations, shown, timeout_credit
 
 MAX_OUTPUT = 32 * 1024 * 1024
 
@@ -68,20 +68,20 @@ class PrintSession:
         try:
             if self.proc is None:
                 self.temp = tempfile.TemporaryDirectory(prefix='.station-pace-', dir=home)
-                child_env = dict(env, STATION_PACE_DIR=self.temp.name) if gap else env
+                child_env = dict(env, STATION_PACE_DIR=self.temp.name) if gap is not None else env
                 self.proc = subprocess.Popen(args, cwd=home, env=child_env, start_new_session=True,
                                              umask=0o077, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                              stderr=subprocess.DEVNULL, bufsize=0)
                 self.key, self.launched = key, time.time()
             d = Path(self.temp.name)
-            if gap:
+            if gap is not None:
                 for pattern in ('initial', 'trace', 'wait-*', 'done-*', 'seen-*', 'error-*', 'config'):
                     for marker in d.glob(pattern):
                         marker.unlink()
                 with (d/'config').open('x') as f:
                     json.dump([gap, telegram], f)
             try:
-                out, result = self._request(data.encode(), started, timeout, d, gap)
+                out, result = self._request(data.encode(), started, timeout, d)
                 if result.get('status') != 'SUCCESS':
                     try:  # a rejected launch reports its error just before exiting; keep the exit code
                         self.proc.wait(timeout=5)
@@ -102,7 +102,7 @@ class PrintSession:
             self.close(abort=True)
             raise
 
-    def _request(self, data, started, timeout, directory, gap):
+    def _request(self, data, started, timeout, directory):
         proc = self.proc
         sent = pos = 0
         buf = self.buf
@@ -114,7 +114,7 @@ class PrintSession:
             while True:
                 now = time.monotonic()
                 if now >= deadline:
-                    deadline = started + timeout + min(3600, gap * len(list(directory.glob('wait-*'))))
+                    deadline = started + timeout + timeout_credit(directory)
                     if now >= deadline:
                         raise subprocess.TimeoutExpired('agy', timeout)
                 for key, event in sel.select(deadline-now):

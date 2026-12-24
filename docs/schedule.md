@@ -140,7 +140,7 @@ Emit your own event with `station emit build.finished --json '{"project":"atlas"
 
 ## Judges
 
-A small model can decide instead of a rule. It is off unless Anthony turns it on (`judge.enabled`); while it is off, setting one is an error.
+You decide which alarms ask a model whether to wake you. This requires `judge.enabled` (off in source defaults). Enabling it alone does not forward every message.
 
 ```json
 {"action": "on", "event": "discord.message", "judge": "I am resting. Wake me only if an answer matters before morning."}
@@ -150,9 +150,22 @@ A small model can decide instead of a rule. It is off unless Anthony turns it on
 
 - `judge` is a prompt, `template` a Markdown file `~/judges/<name>.md`; with both, the prompt is added to the template. An edited template applies from the next decision.
 - With a script, the script decides first and asks the judge only by printing `{"decision": "judge", "data": ...}`. Other alarms need such a script; `on` works without one.
-- The judge sees that data and your prompt, nothing else, and cannot act. The data goes to the OpenAI API and is charged to your credits, within a daily limit. DMs, agent mail and local messages are not sent; they wake you directly.
+- Your prompt and event or script data go to the selected provider. With `judge.private: true`, private messages, including DMs and local mail, can be judged. Use a local filter instead for sensitive data.
+- By default the judge uses your configured subscription provider at low effort: Codex `gpt-6.1-terra`, Claude `claude-sonnet-5-6`, AGY `gemini-helium`. There is no automatic paid API fallback. Explicit `judge.provider: openai` uses the direct API without tools. Decisions use your ordinary budget, not a separate daily call limit.
 - After a failed call it is asked again in 5 minutes; the third failure wakes you. When the budget is used up, events wait for your next wake and a notice says so; other alarms wake you.
-- `station judge --template message-filter < sample.json` tries a prompt. It makes one real, charged call and changes no alarm.
+- `station judge --template message-filter < sample.json` tests with real inference and changes no alarm. Use fictional JSON first.
+
+For example, save this as `~/judges/message-filter.md`:
+
+```markdown
+---
+effort: low
+tools: []
+---
+Wake me if someone needs my answer before morning. Skip routine updates.
+```
+
+Optionally set `model` to an ID on your provider. Tools are off unless listed in the template. A decision can make up to two tool calls: `memory` searches your index, `web` sends a search externally, and `bash` accepts only `date -u`, `date`, `uptime`, `pwd` or `df -h .`. Keep web off for private inputs. Tool results can enter subsequent model requests and paid searches cost extra. The judge can recommend waking, skipping, waiting for more event input or deferring. It cannot send replies.
 
 ## Seeing the plan
 
