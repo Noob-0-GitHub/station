@@ -5,6 +5,7 @@ What is indexed (`memory.sources`):
 - diary: each `## HH:MM` entry of ~/diary/YYYY-MM-DD.md
 - chat: the conversation of every thread and every archived thread, a few messages per chunk
 - note: things saved on purpose with `station memory add`
+- card: ~/cards/<name>.md, what the AI knows about one person or thing
 
 How:
 
@@ -44,7 +45,7 @@ from . import api, clock
 from .ledger import transaction
 from .runner import clip, safe_read
 
-KINDS = ("diary", "chat", "note")
+KINDS = ("diary", "chat", "note", "card")
 CHUNK_CHARS = 1200  # a conversation chunk is closed once it holds this many characters
 PART_CHARS = 1500  # what one message contributes, at most
 RESULT_CHARS = 300  # tool results are mostly noise; keep their start
@@ -52,9 +53,16 @@ ENTRY_CHARS = 2400  # a longer diary entry is split at paragraphs
 BATCH_ITEMS = 64
 BATCH_CHARS = 120_000
 RRF_K = 60
+CARD_CHARS = 8000  # of one card file
+CORRECTION_CHARS = 1000
+# Automatic recall, measured on the three residents' indexes on 2026-12-23 (cosine distance).
+SAME = 0.12  # two memories this near tell the same thing
+ROUTINE = (0.10, 8)  # a conversation chunk with this many others this near is a routine
+ROUTINE_WEIGHT, CARD_WEIGHT = 0.5, 1.5
 MIN_REQUEST_SECONDS = 5  # a sync with less time left than this sends no more requests
 
 STAMP_RE = re.compile(r"(\d{4}-\d{2}-\d{2}) [A-Z][a-z]{2} (\d{2}):(\d{2})")
+ENV_STAMP_RE = re.compile(r"\s*<env>\s*" + STAMP_RE.pattern)
 ENTRY_RE = re.compile(r"^## (\d{2}):(\d{2})\s*$", re.M)
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 SPLIT_RE = re.compile(r"[\s,.;:!?，。；：！？、\"'()（）\[\]<>《》「」]+")
@@ -121,6 +129,18 @@ def stamp_ts(m: re.Match) -> float | None:
         return None
 
 
+def station_stamps(m: dict) -> list[float]:
+    """Times Station itself wrote at the start of an <env> block. A date anywhere else, such as
+    in a tool result or a quoted message, says nothing about when this conversation happened."""
+    if m.get("role") != "user":
+        return []
+    content = m.get("content")
+    texts = [content] if isinstance(content, str) else [
+        b.get("text") or "" for b in content or [] if b.get("type") == "text"]
+    found = (ENV_STAMP_RE.match(t) for t in texts)
+    return [t for t in (stamp_ts(s) for s in found if s) if t]
+
+
 def message_text(m: dict) -> str:
     content = m.get("content")
     blocks = [{"type": "text", "text": content}] if isinstance(content, str) else (content or [])
@@ -157,7 +177,7 @@ def chat_chunks(tid: str, messages: Iterable[dict], final: bool, *, previous=Non
     start: float | None = None
     for m in messages:
         text = message_text(m)
-        stamps = [t for t in (stamp_ts(s) for s in STAMP_RE.finditer(text)) if t]
+        stamps = station_stamps(m)
         if text and not buf:
             start = stamps[0] if stamps else last
         if stamps:
@@ -257,6 +277,8 @@ CREATE INDEX IF NOT EXISTS places_hash ON places (hash);
 CREATE TABLE IF NOT EXISTS sources (source TEXT PRIMARY KEY, stamp TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS thread_cursor (source TEXT PRIMARY KEY, identity TEXT, size INTEGER,
     offset INTEGER, previous REAL, guard BLOB);
+CREATE TABLE IF NOT EXISTS corrections (hash TEXT PRIMARY KEY, kind TEXT NOT NULL, title TEXT NOT NULL,
+    text TEXT NOT NULL, ts REAL NOT NULL);
 CREATE VIRTUAL TABLE IF NOT EXISTS chunk_fts USING fts5(text, tokenize = 'trigram');
 """
 
@@ -283,7 +305,9 @@ def check_vectors(body, count: int, dims: int) -> list[list[float]]:
 
 
 class Memory:
-    def __init__(self, root, cfg: dict, ledger, home=None, *, db_timeout: float = 30):
+    def __init__(self, root, cfg: dict, ledger, home=None, *, db_timeout: float = 30, auto: bool = False):
+        """`auto`: for recall nobody asked for. Searches then leave out weak and repeated results."""
+        self.auto = auto
         self.root = Path(root)
         self.cfg = cfg
         self.mcfg = cfg["memory"]
@@ -309,6 +333,12 @@ class Memory:
                     db.execute(stmt)
                 db.execute(f"CREATE VIRTUAL TABLE IF NOT EXISTS {self.vt} USING vec0(id INTEGER PRIMARY KEY, "
                            f"embedding float[{self.dims}] distance_metric=cosine, kind TEXT, ts FLOAT)")
+                if db.execute("PRAGMA user_version").fetchone()[0] < 1:
+                    # Chunks were dated by any date in their text. Read every conversation once more;
+                    # `_put` corrects the dates, and unchanged text keeps its id and vector.
+                    db.execute("UPDATE sources SET stamp = '' WHERE source LIKE 'thread/%' OR source LIKE 'archive/%'")
+                    db.execute("DELETE FROM thread_cursor")
+                    db.execute("PRAGMA user_version = 1")
 
     def connect(self) -> sqlite3.Connection:
         try:
@@ -343,6 +373,9 @@ class Memory:
             for p in sorted((self.home / "diary").glob("*.md")):
                 if DATE_RE.match(p.stem):
                     out[f"diary/{p.name}"] = p
+        if "card" in kinds and (self.home / "cards").is_dir():
+            for p in sorted((self.home / "cards").glob("[!.]*.md")):
+                out[f"card/{p.name}"] = p
         if "chat" in kinds:
             for p in sorted((self.state / "threads").glob("*.jsonl")):
                 out[f"thread/{p.stem}"] = p
@@ -354,6 +387,9 @@ class Memory:
         kind, _, name = source.partition("/")
         if kind == "diary":
             return diary_chunks(path.stem, safe_read(path, self.home))
+        if kind == "card":
+            text, ts = safe_read(path, self.home)[:CARD_CHARS], path.stat().st_mtime
+            return [Chunk("card", f"card {path.stem[:80]}", p, ts) for p in split_long(text, ENTRY_CHARS)]
         if kind == "thread":
             return chat_chunks(name, read_jsonl(path), final=False)
         if kind == "archive":
@@ -363,13 +399,16 @@ class Memory:
     # ---- writing ---------------------------------------------------------
 
     def _put(self, db, chunk: Chunk, source: str) -> int:
-        row = db.execute("SELECT id FROM chunks WHERE hash = ?", (chunk.hash,)).fetchone()
+        row = db.execute("SELECT id, ts FROM chunks WHERE hash = ?", (chunk.hash,)).fetchone()
         if row is None:
             cid = db.execute("INSERT INTO chunks (hash, kind, ts, title, text) VALUES (?, ?, ?, ?, ?)",
                              (chunk.hash, chunk.kind, chunk.ts, chunk.title, chunk.text)).lastrowid
             db.execute("INSERT INTO chunk_fts (rowid, text) VALUES (?, ?)", (cid, f"{chunk.title}\n{chunk.text}"))
         else:
             cid = row[0]
+            if chunk.kind in ("chat", "card") and row[1] != chunk.ts:
+                db.execute("UPDATE chunks SET ts = ? WHERE id = ?", (chunk.ts, cid))
+                db.execute(f"UPDATE {self.vt} SET ts = ? WHERE id = ?", (float(chunk.ts or 0), cid))
         db.execute("INSERT OR IGNORE INTO places (source, hash) VALUES (?, ?)", (source, chunk.hash))
         return cid
 
@@ -547,12 +586,91 @@ class Memory:
             if row is None:
                 raise ValueError(f"no memory {cid}")
             if row["kind"] != "note":
-                raise ValueError("only notes can be forgotten; diary entries and conversations follow their files")
+                raise ValueError("only notes can be forgotten; diary entries, cards and conversations follow their files")
             with transaction(db):
+                db.execute("DELETE FROM corrections WHERE hash = ?", (row["hash"],))
                 db.execute("DELETE FROM places WHERE hash = ? AND source LIKE 'note:%'", (row["hash"],))
                 self._gc(db)
 
+    def correct(self, cid: int, text: str | None) -> None:
+        """Attach a correction, shown wherever this memory is; None removes it. The memory itself stays."""
+        text = text.strip() if text is not None else None
+        if text is not None and not 0 < len(text) <= CORRECTION_CHARS:
+            raise ValueError(f"a correction needs 1 to {CORRECTION_CHARS} characters")
+        with self.locked(), closing(self.connect()) as db:
+            row = db.execute("SELECT hash, kind, title FROM chunks WHERE id = ?", (cid,)).fetchone()
+            if row is None:
+                raise ValueError(f"no memory {cid}")
+            if text is None:
+                old = self._corrections(db, [cid]).get(cid)
+                if old is None:
+                    raise ValueError(f"memory {cid} has no correction")
+                db.execute("DELETE FROM corrections WHERE hash = ?", (old["hash"],))
+            else:
+                db.execute("INSERT OR REPLACE INTO corrections VALUES (?, ?, ?, ?, ?)", (*row, text, time.time()))
+
     # ---- reading ---------------------------------------------------------
+
+    @staticmethod
+    def _corrections(db, ids: list[int]) -> dict[int, dict]:
+        """Bound to the text, not the id, so they survive a rebuild. When a diary entry was edited,
+        its correction moves to whatever now stands under the same day and time."""
+        return {r["id"]: {"text": r["text"], "ts": r["ts"], "hash": r["hash"]} for r in db.execute(
+            "SELECT c.id, k.text, k.ts, k.hash FROM chunks c JOIN corrections k ON k.hash = c.hash OR "
+            "(k.kind = 'diary' AND c.kind = 'diary' AND k.title = c.title AND k.hash NOT IN (SELECT hash FROM chunks)) "
+            f"WHERE c.id IN ({','.join('?' * len(ids))}) ORDER BY k.hash = c.hash", ids)}
+
+    def _annotate(self, db, rows: list[dict]) -> list[dict]:
+        found = self._corrections(db, [r["id"] for r in rows]) if rows else {}
+        for r in rows:
+            if r["id"] in found:
+                r["correction"] = {k: found[r["id"]][k] for k in ("text", "ts")}
+        return rows
+
+    def _select(self, db, scores: dict[int, float], limit: int, query=None) -> list[int]:
+        """The best few for automatic recall: near enough to `query` (a serialized vector), routine
+        conversations later, and one memory per event."""
+        ids = sorted(scores, key=lambda c: -scores[c])[:48]
+        if not ids:
+            return []
+        marks = ",".join("?" * len(ids))
+        vec = {r[0]: r[1] for r in db.execute(f"SELECT id, embedding FROM {self.vt} WHERE id IN ({marks})", ids)}
+        meta = {r["id"]: r for r in db.execute(f"SELECT id, kind, text FROM chunks WHERE id IN ({marks})", ids)}
+
+        def distance(a, b) -> float:
+            return db.execute("SELECT vec_distance_cosine(?, ?)", (a, b)).fetchone()[0]
+
+        weight = {}
+        for cid in ids:
+            if cid not in meta or (query is not None and (
+                    cid not in vec or distance(query, vec[cid]) > float(self.mcfg["recall_max_distance"]))):
+                continue
+            weight[cid] = scores[cid]
+            if meta[cid]["kind"] == "card":
+                weight[cid] *= CARD_WEIGHT
+            elif meta[cid]["kind"] == "chat" and cid in vec:
+                near, copies = ROUTINE
+                around = db.execute(f"SELECT distance FROM {self.vt} WHERE embedding MATCH ? AND k = ? AND kind = 'chat' "
+                                    "ORDER BY distance", (vec[cid], copies + 1)).fetchall()
+                if len(around) > copies and around[-1][0] < near:
+                    weight[cid] *= ROUTINE_WEIGHT
+
+        def body(cid) -> str:  # comparable text: a diary entry also sits, JSON-escaped, in the chat that wrote it
+            return re.sub(r"\\[nrt\"]|[\W_]+", "", meta[cid]["text"])
+
+        kept: list[int] = []
+        for cid in sorted(weight, key=lambda c: -weight[c]):
+            text = body(cid)
+            for other in kept:
+                theirs = body(other)
+                if ((cid in vec and other in vec and distance(vec[cid], vec[other]) < SAME)
+                        or (len(text) >= 40 and text[:40] in theirs) or (len(theirs) >= 40 and theirs[:40] in text)):
+                    break
+            else:
+                kept.append(cid)
+                if len(kept) >= limit:
+                    break
+        return kept
 
     def _keyword(self, db, query: str, n: int, kinds: list[str], since: float | None) -> list[int]:
         terms = [t for t in SPLIT_RE.split(query) if t]
@@ -590,7 +708,7 @@ class Memory:
                 'WHERE p.source=? ORDER BY p.rowid DESC LIMIT 6', ('thread/' + tid,))]
             blocked = set(recent)
             scores = {}
-            depth = max(12, 4 * limit)
+            depth = max(24, 8 * limit)
             marks = ','.join('?' * len(self.kinds))
             for anchor in recent[:3]:
                 row = db.execute(f'SELECT embedding FROM {self.vt} WHERE id=?', (anchor,)).fetchone()
@@ -602,13 +720,15 @@ class Memory:
                 ids = [r[0] for r in nearest if r[0] not in blocked]
                 for rank, cid in enumerate(ids[:depth], 1):
                     scores[cid] = scores.get(cid, 0) + 1 / (RRF_K + rank)
-            semantic = sorted(scores, key=lambda cid: -scores[cid])
+            semantic = self._select(db, scores, 2 * limit)
             # Preserve recency on ties. Only the first few words get a second vote.
             query = ' '.join(hints[:22] + hints[:3])
             lexical = [cid for cid in self._keyword(db, query, depth + len(blocked), self.kinds, None)
                        if cid not in blocked]
             slots = max(1, limit - 1)
-            chosen = list(dict.fromkeys(semantic[:slots] + lexical + semantic[slots:]))[:limit]
+            order = list(dict.fromkeys(semantic[:slots] + self._select(db, {c: 1 / (RRF_K + i) for i, c in enumerate(lexical)}, limit)
+                                       + semantic[slots:]))
+            chosen = self._select(db, {c: 9.0 ** -i for i, c in enumerate(order)}, limit)
         return self.cached(chosen), not semantic
 
     def has_chunks(self) -> bool:
@@ -634,7 +754,7 @@ class Memory:
             rows = {r["id"]: dict(r) for r in db.execute(
                 f"SELECT id, kind, ts, title, text FROM chunks WHERE id IN ({','.join('?' * len(ids))}) "
                 f"AND kind IN ({','.join('?' * len(self.kinds))})", [*ids, *self.kinds])}
-        return [rows[cid] for cid in ids if cid in rows]
+            return self._annotate(db, [rows[cid] for cid in ids if cid in rows])
 
     def search(self, query: str, limit: int = 8, kind: str | None = None,
                since: float | None = None, timeout: float = 30) -> tuple[list[dict], str | None]:
@@ -658,6 +778,7 @@ class Memory:
             how.setdefault(cid, set()).add(why)
 
         limit = max(1, min(int(limit), 100))
+        pool = limit * (8 if self.auto else 4)
         note, vec = None, None
         try:  # the network call, before any read: the reads below then see one snapshot
             vec = self.embed([query[:8000]], what="memory search", timeout=timeout)[0]
@@ -669,18 +790,22 @@ class Memory:
                 if vec is not None:
                     sql = (f"SELECT id FROM {self.vt} WHERE embedding MATCH ? AND k = ? "
                            f"AND kind IN ({','.join('?' * len(kinds))})")
-                    args: list = [sqlite_vec.serialize_float32(vec), limit * 4, *kinds]
+                    args: list = [sqlite_vec.serialize_float32(vec), pool, *kinds]
                     if since is not None:
                         sql += " AND ts >= ?"
                         args.append(since)
                     for rank, row in enumerate(db.execute(sql + " ORDER BY distance", args)):
                         add(row[0], rank, "meaning")
-                for rank, cid in enumerate(self._keyword(db, query, limit * 4, kinds, since)):
+                for rank, cid in enumerate(self._keyword(db, query, pool, kinds, since)):
                     add(cid, rank, "words")
-                ids = sorted(score, key=lambda c: -score[c])[:limit]
+                if self.auto:
+                    ids = self._select(db, score, limit, sqlite_vec.serialize_float32(vec) if vec is not None else None)
+                else:
+                    ids = sorted(score, key=lambda c: -score[c])[:limit]
                 rows = {r["id"]: dict(r) for r in db.execute(
                     f"SELECT id, kind, ts, title, text FROM chunks WHERE id IN ({','.join('?' * len(ids))})",
                     ids)} if ids else {}
+                self._annotate(db, list(rows.values()))
             finally:
                 db.execute("COMMIT")
         return [{**rows[c], "how": sorted(how[c])} for c in ids if c in rows], note
@@ -693,7 +818,7 @@ class Memory:
                 raise ValueError(f"no memory {cid}")
             places = [r[0] for r in db.execute("SELECT p.source FROM places p JOIN chunks c ON c.hash = p.hash "
                                                "WHERE c.id = ?", (cid,))]
-        return {**dict(row), "sources": places}
+            return {**self._annotate(db, [dict(row)])[0], "sources": places}
 
     def status(self) -> dict:
         with closing(self.connect()) as db:

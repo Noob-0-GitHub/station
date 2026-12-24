@@ -54,8 +54,13 @@ def communicate(args, home, env, data, timeout, gap, telegram, trace=None):
                                  hook=(d / 'initial').exists(), waits=len(list(d.glob('done-*'))),
                                  invocations=invocations(d))
         return out, dict(code=proc.returncode, initial=(d / 'initial').exists(),
-                         waits=len(list(d.glob('done-*'))), previews=len(list(d.glob('seen-*'))),
+                         waits=len(list(d.glob('done-*'))), previews=len(list(d.glob('seen-*'))), shown=shown(d),
                          errors=len(list(d.glob('error-*'))))
+
+
+def shown(d):
+    """Discord messages previewed in this turn, as chat:id."""
+    return [t for t in (p.read_text() for p in d.glob('seen-*')) if t][-64:]
 
 
 def preview(home, d, telegram):
@@ -96,7 +101,8 @@ def preview(home, d, telegram):
                             text=str(m.get('text') or '[attachment]')[:500])
                 key = d / ('seen-' + hashlib.sha256(json.dumps(['discord',m['chat'],m['id']]).encode()).hexdigest())
                 try:
-                    key.touch(exist_ok=False)
+                    with key.open('x') as f:
+                        f.write(f"{m['chat']}:{m['id']}")
                 except FileExistsError:
                     continue
                 fresh.insert(0, json.dumps(item, ensure_ascii=False))

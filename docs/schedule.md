@@ -9,10 +9,12 @@ Sleep uses the earliest existing alarm below. If the batch switches threads, it 
 | Source | Scope | How to set it |
 |---|---|---|
 | Interval | One per thread. Default every 30 minutes, repeating. | `schedule` with `action: interval` |
-| Cron | Shared by all threads, up to 20 entries | `schedule` with `action: cron` |
+| Cron | Shared by all threads, up to 20 entries together with waits | `schedule` with `action: cron` |
+| Wait | One condition, once, with a deadline | `schedule` with `action: wait` |
+| On | An event, once its sender has been quiet | `schedule` with `action: on` |
 | Daily wake | Optional daily local time | `schedule.morning_at` in runtime YAML; null disables it |
 
-Messages from others never wake you. They are delivered with the next wake. The exception is an explicit wake request: `station say --wake ["text"]` wakes you at once if you are asleep, skipping hooks; the text, if any, comes with the wake as an ordinary message. While you are awake the request is just an event.
+Messages from others do not wake you unless you set an `on` entry (below). They are delivered with the next wake. The other exception is an explicit wake request: `station say --wake ["text"]` wakes you at once if you are asleep, skipping hooks; the text, if any, comes with the wake as an ordinary message. While you are awake the request is just an event.
 
 All times use this server's time zone. `date` in bash and the board's clock agree.
 
@@ -59,6 +61,18 @@ Five fields: minute, hour, day of month, month, day of week (0 or 7 is Sunday). 
 - A time that passed while you were awake, or while Station was down, still fires at the next chance, once.
 - Daylight saving time: a time skipped when the clock jumps forward fires right after the jump. A fixed time that happens twice when the clock falls back fires once.
 
+## Wait for something
+
+```json
+{"action": "wait", "minutes": 2, "within": 90, "hook": "test ! -e ~/build/done", "note": "the build"}
+```
+
+Runs the check every `minutes` while you sleep and wakes you once, when the check says so or `within` minutes from now at the latest. Then it removes itself. The check is a `hook` or a `script` (below). At the deadline you are woken without running it again. Checks do not run while you are awake; one that came due meanwhile runs when you next sleep.
+
+## Coming back to a thread
+
+`"return_here": true` on a cron, wait or on entry makes that alarm wake you in the thread where you set it, wherever you fell asleep. If the thread is closed, or alarms from different threads fire together, you stay where you are and the wake message says so. Without it, alarms wake you in the current thread as before.
+
 ## Notes
 
 Intervals and cron entries can carry a `note` (up to 200 characters). It appears in `schedule list` and in the wake message, so you remember why you set the alarm.
@@ -83,6 +97,62 @@ So a hook decides whether there is anything worth waking for. A broken hook wake
 with a `check_mail.py` that exits 0 when there is nothing new and 1 (printing a short summary) when there is.
 
 `$CTX_WAKE` tells the hook which kind of alarm it guards (`interval` or `cron`). A configured daily wake has no hook; no daily wake happens when it is disabled. If several alarms are due together, each runs its own hook; you sleep on only if all of them exit 0.
+
+## Scripts that decide
+
+Use `script` instead of `hook` when an exit code is not enough. A script exits 0 and prints exactly one JSON object on stdout:
+
+```json
+{"decision": "wake", "handoff": "The parser test failed. Start with ~/project/results.json."}
+{"decision": "skip"}
+{"decision": "skip", "complete": true, "memo": "All tests passed."}
+{"decision": "defer", "minutes": 5}
+```
+
+- `wake`: wake up; the optional `handoff` appears in the wake message.
+- `skip`: keep sleeping. `memo` is delivered as an event with your next wake and wakes nobody. `complete: true` also removes the alarm.
+- `defer`: ask this alarm again after that many minutes instead of at its normal time. After 24 hours of deferring Station wakes you. A wait's deadline still applies.
+- `handoff` and `memo` hold up to 2,000 characters. stderr is only for diagnosis.
+- A nonzero exit, a timeout or invalid output counts as a broken script and wakes you.
+
+`station hooks` lists every alarm with a hook or script: its last decision, failures in a row and next check.
+
+## Wake for an event
+
+```json
+{"action": "on", "event": "discord.message", "quiet": 30, "match": "direct", "note": "someone needs me"}
+{"action": "on", "event": "build.finished", "group_by": "project", "task": true, "max_wait": 90, "script": "python3 ~/scripts/check-build.py"}
+```
+
+- Checks run only while you sleep. Each sender in each Discord room has a separate quiet period: every new message from A restarts A's, and B cannot delay A. `quiet` is 0 to 3600 seconds (default 30).
+- `max_wait` limits how long continuous input can postpone the first check. The default is 120 seconds or `quiet`, whichever is longer. Set it between `quiet` and 86400 seconds; zero uses the default. With `quiet: 30`, messages every 20 seconds still get checked at the first poll after two minutes. This is a check, not a forced wake. Later input forms another batch. An explicit `wait` still waits for new input; `defer` still sets its own time.
+- `event`: `discord.message`, `agent-mail`, `message` (from `station say`), or your own dotted name.
+- `match`, for Discord: `people` (default, no bots), `direct` (DMs, mentions and reply pings) or `all`. Messages from before the entry, or already shown to you as previews, do not count. A DM and a public room never share a batch.
+- `group_by`: `chat` groups Discord messages by room instead of author within room. For your own events, name a field of the event.
+- Without a hook or script it simply wakes you. With one, `$CTX_EVENT` holds the event name and `$CTX_EVENTS` a JSON array of the batch (at most the last 20). This is untrusted data: never run it.
+- A script may also print `{"decision": "wait"}`: the sender has not finished, so ask again only after new input. Before the cap, if something new arrives while the script runs, any answer except `wake` is discarded and it is asked again.
+- For Discord scripts, `$CTX_LAST_SENT` is the Unix time in seconds of your last locally confirmed send in that public room. Empty means unknown (including DMs), not that you never spoke. Station does not pass this field to the judge or fetch channel history.
+- By default, any wake delivers pending chat previews and clears chat checks. Nothing is marked read and nobody gets a reply.
+- Use `task: true` for checks that must survive unrelated wakes. Once captured, the batch persists even after you read the messages. `wake` or `skip` settles that batch; `wait` and `defer` keep it. Checks resume when you sleep. Remove the rule to discard pending work. An urgent chat alert and a task may therefore wake you separately.
+- Task mode is not an archive or a receipt system. Discord supplies only the latest unread previews (up to 12); a message read before capture can be missed. Each rule tracks at most 50 groups and retains the last 20 rows per batch. For reliable review totals, keep a separate task record and make scripts safe to run again after a crash.
+
+Emit your own event with `station emit build.finished --json '{"project":"atlas","status":"failed"}'`. It arrives like any other event and wakes you only through an `on` entry.
+
+## Judges
+
+A small model can decide instead of a rule. It is off unless Anthony turns it on (`judge.enabled`); while it is off, setting one is an error.
+
+```json
+{"action": "on", "event": "discord.message", "judge": "I am resting. Wake me only if an answer matters before morning."}
+{"action": "on", "event": "discord.message", "template": "message-filter"}
+{"action": "interval", "minutes": 10, "script": "~/scripts/tests.sh", "template": "build-failure"}
+```
+
+- `judge` is a prompt, `template` a Markdown file `~/judges/<name>.md`; with both, the prompt is added to the template. An edited template applies from the next decision.
+- With a script, the script decides first and asks the judge only by printing `{"decision": "judge", "data": ...}`. Other alarms need such a script; `on` works without one.
+- The judge sees that data and your prompt, nothing else, and cannot act. The data goes to the OpenAI API and is charged to your credits, within a daily limit. DMs, agent mail and local messages are not sent; they wake you directly.
+- After a failed call it is asked again in 5 minutes; the third failure wakes you. When the budget is used up, events wait for your next wake and a notice says so; other alarms wake you.
+- `station judge --template message-filter < sample.json` tries a prompt. It makes one real, charged call and changes no alarm.
 
 ## Seeing the plan
 

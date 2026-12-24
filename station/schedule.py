@@ -66,33 +66,40 @@ def next_interval(interval: dict, since: float, cursor: float) -> float | None:
     return since + k * step
 
 
-def candidates(schedule: dict, interval: dict | None, since: float, cursor: float, morning_at: str | None = None) -> list[tuple[float, str, dict | None]]:
+def candidates(schedule: dict, interval: dict | None, since: float, cursor: float, morning_at: str | None = None,
+               defer: float | None = None) -> list[tuple[float, str, dict | None]]:
     """Every source's next wake as (time, kind, entry). Times may be in the past (overdue).
 
     Cron and morning count from their own `last` (the last wake that handled
     them), so a time that passed while the AI was awake is still owed. The
     interval counts from when this sleep started. `morning_at=None` disables
-    the morning source.
+    the morning source. `defer` replaces the interval's next time.
     """
     out = []
     if morning_at is not None:
         out.append((next_morning(schedule["morning_last"], morning_at), "morning", None))
     if interval:
-        t = next_interval(interval, since, cursor)
+        t = defer or next_interval(interval, since, cursor)
         if t is not None:
             out.append((t, "interval", interval))
+    for entry in schedule.get("waits", ()):
+        check = entry.get("defer") or entry["last"] + entry["minutes"] * 60
+        out.append((min(check, entry["deadline"]), "wait", entry))
     for entry in schedule["cron"]:
-        t = Cron(entry["expr"]).next_after(entry["last"])
+        # A deferred entry is asked again at that time instead of its normal one.
+        t = entry.get("defer") or Cron(entry["expr"]).next_after(entry["last"])
         if t is not None:
             out.append((t, "cron", entry))
     return out
 
 
-def next_wake(schedule: dict, interval: dict | None, since: float, cursor: float, morning_at: str | None = None) -> float | None:
+def next_wake(schedule: dict, interval: dict | None, since: float, cursor: float, morning_at: str | None = None,
+               defer: float | None = None) -> float | None:
     """Earliest source's wake, or None when no source has another wake."""
-    return min((t for t, _, _ in candidates(schedule, interval, since, cursor, morning_at)), default=None)
+    return min((t for t, _, _ in candidates(schedule, interval, since, cursor, morning_at, defer)), default=None)
 
 
-def due(schedule: dict, interval: dict | None, since: float, cursor: float, now: float, morning_at: str | None = None) -> list[tuple[float, str, dict | None]]:
+def due(schedule: dict, interval: dict | None, since: float, cursor: float, now: float, morning_at: str | None = None,
+               defer: float | None = None) -> list[tuple[float, str, dict | None]]:
     """Sources due by `now`. Several sources due at once make a single wake."""
-    return [c for c in candidates(schedule, interval, since, cursor, morning_at) if c[0] <= now]
+    return [c for c in candidates(schedule, interval, since, cursor, morning_at, defer) if c[0] <= now]

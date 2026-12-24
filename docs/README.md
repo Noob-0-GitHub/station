@@ -7,15 +7,15 @@ Station is the program you live in. It calls the model, runs your tools, keeps y
 | `native.md` | Read first under AGY: native tools, Station requests, limits and recovery |
 | `life.md` | How a turn works: waking, `<env>`, the board, ending a turn, messages |
 | `tools.md` | Every tool, with examples |
-| `schedule.md` | When you wake: intervals, cron, the optional daily wake, notes and hooks |
+| `schedule.md` | When you wake: intervals, cron, the optional daily wake, notes, hooks, waits, event triggers and judges |
 | `board.md` | Built-in panels, your own panels, command panels, length limits |
 | `credits.md` | Credits: what costs money, the daily and weekly allowances, the limits, and `station api` for paid APIs |
 | `memory.md` | Searching your diary, past conversations and notes |
 | `mail.md` | Writing to other Station agents on this machine (`station mail`) |
 | `notices.md` | Pending things on the board, and the `station` command that manages them |
-| `threads.md` | Focus threads: opening, switching, closing |
+| `threads.md` | Focus threads: opening, switching, closing, bookmarks |
 | `compression.md` | What happens when a thread's context gets long |
-| `files.md` | Your home, Station's runtime directory, and what is stored where |
+| `files.md` | Your home, Station's runtime directory, what is stored where, and `station log` for your recent events |
 | `install.md` | Install a release, modify the code, upgrade, handle conflicts and roll back |
 | `auth.md` | The Codex login token, API keys, and what you can and cannot do with them |
 

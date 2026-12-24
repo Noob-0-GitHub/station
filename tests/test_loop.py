@@ -111,10 +111,19 @@ def test_prefix_is_stable_across_calls(tmp_path):
 def test_message_does_not_wake(tmp_path):
     life = make(tmp_path, [[use("register", "t1", name="Lin")], [use("schedule", "sleep", action="sleep")], [use("bash", "t3", command="true")]])
     life.cfg["schedule"]["default_minutes"] = 0.02  # 1.2 s
-    threading.Timer(0.2, lambda: Inbox(tmp_path / "inbox").put("message", "Anthony", "you there?")).start()
+    sent = []
+
+    def send_once_asleep():
+        end = time.time() + 10
+        while not life.state.get("sleep") and time.time() < end:
+            time.sleep(0.005)
+        sent.append(bool(life.state.get("sleep")))
+        Inbox(tmp_path / "inbox").put("message", "Anthony", "you there?")
+
+    threading.Thread(target=send_once_asleep, daemon=True).start()
     t0 = time.time()
     life.run(max_calls=3)
-    assert time.time() - t0 >= 1.0
+    assert time.time() - t0 >= 1.0 and sent == [True]
     woke = life.llm.requests[2]["messages"][-1]["content"]
     texts = " ".join(b["text"] for b in woke)
     assert "-minute interval" in texts and "Anthony: you there?" in texts

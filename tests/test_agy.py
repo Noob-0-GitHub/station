@@ -31,7 +31,8 @@ if not Path("account-test").exists():
     assert flags == ["--sandbox"]
 assert "GEMINI_API_KEY" not in os.environ
 assert Path(os.environ["HOME"]) == Path.cwd()
-assert json.loads(sys.argv[sys.argv.index("--json-schema") + 1])["type"] == "object"
+schema = "--json-schema" in sys.argv
+assert not schema or json.loads(sys.argv[sys.argv.index("--json-schema") + 1])["type"] == "object"
 agent = next((s.split("=", 1)[1] for s in sys.argv if s.startswith("--agent=")), None)
 if agent:
     assert "excludeDefaultComponents: true" in Path(".agents/agents", agent + ".md").read_text()
@@ -39,7 +40,7 @@ resume = next((s.split("=", 1)[1] for s in sys.argv if s.startswith("--conversat
 frame = json.loads(sys.stdin.readline())
 assert frame["event"] == "user"
 with open("calls.jsonl", "a") as f:
-    f.write(json.dumps({"model":next(s for s in sys.argv if s.startswith("--model=")), "resume": resume, "agent": agent, "flags": flags, "prompt": frame["message"]["content"]}) + "\n")
+    f.write(json.dumps({"model":next(s for s in sys.argv if s.startswith("--model=")), "resume": resume, "schema": schema, "agent": agent, "flags": flags, "prompt": frame["message"]["content"]}) + "\n")
 steps = json.loads(Path("script.json").read_text())
 step_frames = json.loads(Path("frames.json").read_text()) if Path("frames.json").exists() else []
 step = steps.pop(0)
@@ -148,11 +149,16 @@ def test_native_turn_resumes_same_conversation_after_station_restart(fake_instan
 @pytest.mark.parametrize("failure", ["interrupted", result("continue", NEW)])
 def test_uncertain_native_turn_does_not_replay_or_roll_to_new_conversation(fake_instance, failure):
     root, home = fake_instance
-    (home / "script.json").write_text(json.dumps([result("register", name="Nia Xu"), failure]))
-    assert Life(root, echo=lambda *_: None).run(max_calls=2) == "agy_blocked"
-    assert Life(root, echo=lambda *_: None).run(max_calls=2) == "agy_blocked"
-    assert [c["resume"] for c in read_calls(home)] == [None, CID]
-    assert "fake-private-value" not in (root / "state" / "errors.jsonl").read_text()
+    # A broken turn gets one recovery (which must not contain the input); a wrong conversation gets none.
+    broken = failure == "interrupted"
+    (home / "script.json").write_text(json.dumps([result("register", name="Nia Xu"), failure, failure, result("continue")]))
+    assert Life(root, echo=lambda *_: None).run(max_calls=2) == ("max_calls" if broken else "agy_blocked")
+    if not broken:
+        assert Life(root, echo=lambda *_: None).run(max_calls=2) == "agy_blocked"
+    calls = read_calls(home)
+    assert [c["resume"] for c in calls] == [None, CID] + [CID, CID] * broken
+    assert sum("Welcome to Station, Nia Xu" in c["prompt"] for c in calls) == 1
+    assert not any("fake-private-value" in f.read_text() for f in (root / "state").glob("*.jsonl"))
 
 
 def test_native_turn_rejects_oversized_utf8_input_before_start(fake_instance):
@@ -371,7 +377,7 @@ def test_early_handoff_retries_only_summary_and_preserves_focus(fake_instance):
 
 def test_reviewed_recovery_does_not_resubmit_previous_event(fake_instance):
     root, home = fake_instance
-    (home / "script.json").write_text(json.dumps([result("register", name="Nia Xu"), "interrupted"]))
+    (home / "script.json").write_text(json.dumps([result("register", name="Nia Xu"), result("continue", NEW)]))
     life = Life(root, echo=lambda *_: None)
     assert life.run(max_calls=2) == "agy_blocked"
     state = life.store.load_state()
@@ -382,7 +388,7 @@ def test_reviewed_recovery_does_not_resubmit_previous_event(fake_instance):
     assert Life(root, echo=lambda *_: None).run(max_calls=1) == "max_calls"
     calls = read_calls(home)
     assert "Welcome to Station, Nia Xu" in calls[1]["prompt"]
-    assert "Welcome to Station, Nia Xu" not in calls[2]["prompt"]
+    assert all("Welcome to Station, Nia Xu" not in c["prompt"] for c in calls[2:]) and len(calls) == 3
     assert calls[2]["resume"] == CID and "do not replay" in calls[2]["prompt"]
     assert not life.store.load_state().get("agy_reviewed")
 
@@ -406,17 +412,17 @@ def test_native_contract_tracks_standard_actions_and_fields():
     from station.tools import LIFE_TOOLS, ONBOARDING_TOOLS
     expected = {
         "register": "name", "exit": "reason", "bash": "command timeout", "view": "path",
-        "schedule": "action minutes once expr note hook id",
-        "focus": "action title goal id provider model effort fallback inherit changes hide_boards hide_tags context",
-        "compress": "focus", "diary": "action text date", "todo": "action text id",
+        "schedule": "action minutes once expr note hook id script within return_here event quiet match group_by judge template max_wait task",
+        "focus": "action title goal id provider model effort fallback inherit changes hide_boards hide_tags context bookmark",
+        "compress": "focus", "diary": "action text date", "todo": "action text id date",
         "board": "action name tag all text old new", "skill": "name file",
         "web": "action query max_results urls", "memory": "action query kind since limit id text",
     }
     actions = {
-        "focus": "new switch close model view", "schedule": "interval cron remove list sleep",
+        "focus": "new switch close model view bookmark unbookmark", "schedule": "interval cron wait on remove list sleep",
         "diary": "write read list", "todo": "add done drop list",
         "board": "list read write patch delete hide show", "web": "search extract",
-        "memory": "search show add forget",
+        "memory": "search show add forget correct uncorrect",
     }
     standard = {s["name"]: s["input_schema"]["properties"] for s in ONBOARDING_TOOLS + LIFE_TOOLS}
     assert set(standard) == set(expected), "Review native support and update docs/native.md"

@@ -16,6 +16,7 @@ def test_discord_after_tools_and_text(tmp_path,provider):
     life.run_tool=lambda b: ('sent',False)
     life.drain_events=lambda: [{'type':'text','text':'local event'}]
     life.echo=lambda *a:None
+    life.triggers=SimpleNamespace(capture_rows=lambda rows,tasks_only:False)
     life.store=SimpleNamespace(log=lambda *args,**kw:None)
     cli=tmp_path/'bin/discord';cli.parent.mkdir()
     cli.write_text('#!/bin/sh\n[ "$*" = previews ] || exit 9\ncat "$HOME/rows"\n');cli.chmod(0o700)

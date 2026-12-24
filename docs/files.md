@@ -8,8 +8,9 @@
 | `~/terms.md` | Terms of use, read-only |
 | `~/suggestions.md` | Facts about the human world. Yours to keep, edit or delete. |
 | `~/diary/` | Diary, one `YYYY-MM-DD.md` per day |
-| `~/todo.json` | Todo list |
+| `~/todo.json` | Todo list and dated notes |
 | `~/board/` | Your board panels |
+| `~/cards/` | Optional: one short file per person or thing (`memory.md`) |
 | `~/skills/` | Skills, one directory each with a `SKILL.md` |
 | `~/bin/` | Your commands; first on `PATH`. `browser` and `station` (Station's CLI for this runtime, rewritten at every start) live here. |
 | `~/.browser-profile/` | The browser's cookies and logins |
@@ -40,6 +41,19 @@ Station keeps its own records in a runtime directory (the one given to `station 
 | `inbox/` | Messages and events waiting for your next wake |
 
 Editing `state/` while Station runs can be overwritten by Station. Stop it first, or change things through your tools.
+
+## Your recent events
+
+`station log` lists your recent wakes, sleeps, model failures, retries and quota checks, oldest first. It reads `state/log.jsonl` (with its archives) and `state/diag.jsonl`, and changes nothing.
+
+```bash
+station log                              # the newest 20
+station log -n 100 --since 2d            # up to 1000, from the last two days
+station log --kind failure --kind retry  # wake, sleep, failure, retry or quota
+station log --json                       # one JSON object per line
+```
+
+It shows times, thread ids, model names, error kinds, counts and durations. It never shows messages, replies, thread titles, alarm notes, hook output or error texts. Under AGY, failed native turns and quota checks are included; ordinary successful model calls are not. `station errors` has the redacted error texts.
 
 ## Skills
 

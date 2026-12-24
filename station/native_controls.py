@@ -15,18 +15,18 @@ TOOLS = (*SHARED, "telegram")
 SCHEMAS = {t["name"]: t["input_schema"] for t in LIFE_TOOLS if t["name"] in SHARED}
 
 
-def validate(name: str, args: dict) -> None:
-    schema = SCHEMAS[name]
+def validate(name: str, args: dict, schema: dict | None = None) -> None:
+    schema = schema or SCHEMAS[name]
     props = schema["properties"]
     if name == "focus" and ("fallback" in args or args.get("provider", "agy") != "agy"):
         raise ValueError("Focus only accepts native AGY routes")
     if args.keys() - props.keys() or set(schema.get("required", [])) - args.keys():
         raise ValueError(f"unknown or missing fields for {name}")
-    types = {"string": str, "integer": int, "boolean": bool, "array": list}
+    types = {"string": (str,), "integer": (int,), "number": (int, float), "boolean": (bool,), "array": (list,)}
     for key, value in args.items():
         spec = props[key]
         allowed = spec["type"] if isinstance(spec["type"], list) else [spec["type"]]
-        if (not any(type(value) is types.get(kind) for kind in allowed) or ("enum" in spec and value not in spec["enum"])
+        if (not any(type(value) in types.get(kind, ()) for kind in allowed) or ("enum" in spec and value not in spec["enum"])
                 or (isinstance(value, list) and not all(isinstance(i, str) for i in value))):
             raise ValueError(f"invalid {name} field: {key}")
 

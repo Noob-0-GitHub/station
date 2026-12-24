@@ -50,15 +50,20 @@ LIFE_TOOLS: list[dict] = [
             "interval: wake this thread every N minutes, looping by default; once=true wakes once; minutes=0 turns it off. "
             "cron: wake on a cron expression (minute hour day month weekday); once=true removes it after it fires. "
             "One entry per expression: adding the same one again updates it. Alarms due at the same time wake you once. "
-            "remove: delete a cron entry by id. list: show everything and when you would wake next. "
+            "remove: delete a cron, wait or on entry by id. list: show everything and when you would wake next. "
             "note is shown to you when you wake. hook is a command run in your home just before waking; "
-            "exit code 0 skips that wake and you keep sleeping. Messages from others do not wake you."
+            "exit code 0 skips that wake and you keep sleeping. script is used instead of hook and prints one JSON decision: "
+            "wake, skip or defer (docs/schedule.md). "
+            "wait: run hook or script every `minutes` and wake once when it says so, or after `within` minutes at the latest; "
+            "then it removes itself. on: while you sleep, wake for an event once its sender has been quiet for `quiet` seconds. "
+            "return_here (cron, wait, on) brings you back to this thread. "
+            "Without an `on` entry, messages from others do not wake you."
         ),
         "input_schema": {
             "type": "object",
             "properties": {
-                "action": {"type": "string", "enum": ["interval", "cron", "remove", "list", "sleep"]},
-                "minutes": {"type": "number", "description": "interval: minutes between wakes; 0 turns it off"},
+                "action": {"type": "string", "enum": ["interval", "cron", "wait", "on", "remove", "list", "sleep"]},
+                "minutes": {"type": "number", "description": "interval: minutes between wakes; 0 turns it off. wait: minutes between checks"},
                 "once": {"type": "boolean", "description": "Fire only once. Default false"},
                 "expr": {
                     "type": "string",
@@ -67,7 +72,18 @@ LIFE_TOOLS: list[dict] = [
                 },
                 "note": {"type": "string", "description": "Optional note, shown when you wake"},
                 "hook": {"type": "string", "description": "Optional command run before waking; exit 0 skips this wake"},
-                "id": {"type": "integer", "description": "remove: the entry id"},
+                "script": {"type": "string", "description": "Instead of hook: a command that prints one JSON decision"},
+                "within": {"type": "number", "description": "wait: minutes until it wakes you regardless"},
+                "return_here": {"type": "boolean", "description": "cron, wait, on: wake in this thread. Default false"},
+                "event": {"type": "string", "description": "on: discord.message, agent-mail, message, or your own such as build.finished"},
+                "task": {"type": "boolean", "description": "on: keep pending checks across unrelated wakes. Default false"},
+                "max_wait": {"type": "number", "description": "on: seconds from first input to check, default max(120, quiet)"},
+                "quiet": {"type": "number", "description": "on: seconds without a new event from that sender. Default 30"},
+                "match": {"type": "string", "description": "on discord.message: people (default, no bots), direct (DMs and mentions) or all"},
+                "judge": {"type": "string", "description": "Instructions for an optional small model, if this Station has it on"},
+                "template": {"type": "string", "description": "Name of a judge prompt in ~/judges"},
+                "group_by": {"type": "string", "description": "on: whose quiet period counts. Default the sender within each room; chat, or a field of your event"},
+                "id": {"type": "integer", "description": "remove: the cron, wait or on id"},
             },
             "required": ["action"],
         },
@@ -79,7 +95,9 @@ LIFE_TOOLS: list[dict] = [
             "switch: move to another thread. close: end the current thread and return where it came from. "
             "Each thread has its own context, kept while you are away; the conversation does not carry over. "
             "new/switch/close may carry a short context into the thread you go to, the way you would brief someone "
-            "taking over. main is your everyday thread and cannot be closed. "
+            "taking over. new/switch may also leave a bookmark on the thread you are leaving: where you were and the "
+            "next step, shown there when you return and in the threads panel. bookmark: set or show one without "
+            "switching; unbookmark: clear it. main is your everyday thread and cannot be closed. "
             "model: inspect or change a thread's provider/model/effort/fallback without switching. "
             "On main only effort or inherit may change; provider, model and fallback come from station.yaml. Child threads may override routes. "
             "view: inspect or change hidden board names/tags on the current thread or an id without switching. "
@@ -93,10 +111,10 @@ LIFE_TOOLS: list[dict] = [
         "input_schema": {
             "type": "object",
             "properties": {
-                "action": {"type": "string", "enum": ["new", "switch", "close", "model", "view"]},
+                "action": {"type": "string", "enum": ["new", "switch", "close", "model", "view", "bookmark", "unbookmark"]},
                 "title": {"type": "string", "description": "new: what this is"},
                 "goal": {"type": "string", "description": "new: what done looks like; may be empty"},
-                "id": {"type": "string", "description": "switch/model/view: an existing thread id; new assigns t1, t2, ..."},
+                "id": {"type": "string", "description": "switch/model/view/bookmark/unbookmark: an existing thread id; new assigns t1, t2, ..."},
                 "provider": {"type": "string", "description": "Optional new/switch/model: select with model; stored only on that thread"},
                 "model": {"type": "string", "description": "Optional new/switch/model: select with provider"},
                 "effort": {"type": ["string", "null"], "description": "Optional reasoning effort for this thread"},
@@ -118,6 +136,8 @@ LIFE_TOOLS: list[dict] = [
                 "context": {"type": "string", "description": "Optional new/switch/close: a sentence or two for the "
                             "thread you go to: what you were doing, what came of it, what to pick up "
                             "(under 2,000 characters)"},
+                "bookmark": {"type": "string", "description": "new/switch: one line for the thread you leave; "
+                             "bookmark: one line for this thread or id. At most 300 characters; empty changes nothing"},
             },
             "required": ["action"],
         },
@@ -149,13 +169,16 @@ LIFE_TOOLS: list[dict] = [
     },
     {
         "name": "todo",
-        "description": "Your todo list; open items are shown on the board. add, done, drop, list.",
+        "description": "Your todo list; open items are shown on the board. add, done, drop, list. "
+                       "add with a date leaves a note for that day instead: it appears on the board from that day "
+                       "until you done or drop it, and never wakes you.",
         "input_schema": {
             "type": "object",
             "properties": {
                 "action": {"type": "string", "enum": ["add", "done", "drop", "list"]},
                 "text": {"type": "string"},
                 "id": {"type": "integer"},
+                "date": {"type": "string", "description": "add: optional YYYY-MM-DD, today or later"},
             },
             "required": ["action"],
         },
@@ -221,20 +244,22 @@ LIFE_TOOLS: list[dict] = [
         "name": "memory",
         "description": "Your long-term memory: your diary, every conversation (also from before compressions) "
                        "and notes you saved. search finds by meaning and by words; show gives one memory in full; "
-                       "add saves a note; forget deletes a note. Search before relying on what you think you "
+                       "add saves a note; forget deletes a note; correct attaches what you later found out to a memory that was "
+                       "wrong, and it is shown with it from then on. ~/cards/<name>.md files (one per person or thing) are "
+                       "searched too. Search before relying on what you think you "
                        "remember about someone or something from before; save stable facts about people. "
                        "Memories about state can be stale: check the present. Searching sends the query to "
                        "OpenAI and costs a little. The same is in the shell as `station memory`.",
         "input_schema": {
             "type": "object",
             "properties": {
-                "action": {"type": "string", "enum": ["search", "show", "add", "forget"]},
+                "action": {"type": "string", "enum": ["search", "show", "add", "forget", "correct", "uncorrect"]},
                 "query": {"type": "string", "description": "search: what you are looking for"},
-                "kind": {"type": "string", "enum": ["diary", "chat", "note"], "description": "search: only this kind"},
+                "kind": {"type": "string", "enum": ["diary", "chat", "note", "card"], "description": "search: only this kind"},
                 "since": {"type": "string", "description": "search: a date (2026-10-31) or an age (7d, 12h)"},
                 "limit": {"type": "integer", "description": "search: default 8"},
-                "id": {"type": "integer", "description": "show, forget: the memory id from a search"},
-                "text": {"type": "string", "description": "add: the note"},
+                "id": {"type": "integer", "description": "show, forget, correct, uncorrect: the memory id from a search"},
+                "text": {"type": "string", "description": "add: the note. correct: what turned out to be true"},
             },
             "required": ["action"],
         },

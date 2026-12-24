@@ -75,7 +75,18 @@ Sources: https://developers.openai.com/api/docs/models/<model> and https://platf
 
 - `gemini-4-neon`: 3 / 0.15 / 15 and `gemini-4-hydrogen`: 1.50 / 0.075 / 7.50, for every agy effort suffix. Source: https://ai.google.dev/gemini-api/docs/pricing
 
-## Subscription factors
+## P0 decision, 2026-12-23 (approved, not deployed)
+
+Use normal rates only. No promotion multiplier, including the Claude holiday offer. Divide 20 by the following monthly API USD equivalents at full precision. Apply the actual provider/model pair to both resident and judge calls; store the applied factor. No historical repricing, quota changes or changes to AGY's record-only status.
+
+- Codex Plus: default 354 (Wokey mixed); GPT-6.3 Astra 435 (local estimate above ModelDial's pre-change 428.13); 6.2 Sol 228.80; 6.1 Sol and Terra 202.80 each. Sol estimates predate shared limits; Terra is extrapolated, not measured. Do not apply Pro results to Plus.
+- Claude Pro: default 925 (Wokey mixed); Opus 5.6 838.24 and Sonnet 5.6 630.39 (ModelDial extrapolations from Max, not direct Pro measurements).
+- AGY: default, Neon, Hydrogen and Helium 526 each (Wokey for Neon/Hydrogen; provisional for Helium). Match known effort suffixes. A factor does not supply a missing API price.
+- Direct OpenAI API and Tavily: 1.0.
+
+Use [ModelDial Codex](https://modeldial.com/subscriptions/codex) and [Claude](https://modeldial.com/subscriptions/claude) alongside Wokey below. [Artificial Analysis](https://artificialanalysis.ai/) task costs are not subscription quotas.
+
+## Subscription factors (2026-12-21 baseline)
 
 Set on 2026-12-21. Factor = monthly fee / API list value of a fully used month (weekly value x 4.35). These are estimates, not provider guarantees.
 

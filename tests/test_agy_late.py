@@ -41,16 +41,16 @@ def test_late_sleep(fake_instance,case):
     data=''.join(json.dumps(dict(x,step_index=i))+'\n' for i,x in enumerate(rows))
     (d/'transcript_full.jsonl').write_text(data.rstrip() if case=='keep_truncated' else data)
     if case in ('keep','keep_empty'):
-        res,state=native.turn('hello',dict(conversation=CID,agent=native.agent),True)
+        res,state=native.turn('hello',dict(conversation=CID,agent=native.agent,agent_version=native.agent_version()),True)
         assert [x['input'] for x in res['content'][1:]]==[{'action':'sleep'}]
         assert res['content'][0]['text']=='sleep' and state['conversation']==CID
         assert ('agy_late_sleep',{'minutes':None}) in state['_notes']
     elif case=='late':
-        res,state=native.turn('hello',dict(conversation=CID,agent=native.agent),True)
+        res,state=native.turn('hello',dict(conversation=CID,agent=native.agent,agent_version=native.agent_version()),True)
         assert [x['input'] for x in res['content'][1:]]==[alarm,{'action':'sleep'}]
         assert state['turns']==1
     else:
-        with pytest.raises(LLMError,match='invalid final response'):native.turn('hello',dict(conversation=CID,agent=native.agent),True)
+        with pytest.raises(LLMError,match='invalid final response'):native.turn('hello',dict(conversation=CID,agent=native.agent,agent_version=native.agent_version()),True)
     assert len((home/'calls.jsonl').read_text().splitlines())==(1 if case in ('late','keep','keep_empty') else 2)
 
 @pytest.mark.parametrize('case',['plain','missing','null','wrong_user','hook','stale','unknown','conflict','denied','bad_json','another_action'])

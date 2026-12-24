@@ -21,7 +21,7 @@ Everything on the user side of the conversation is produced by Station. A messag
 
 ## Messages do not wake you
 
-Messages and other events wait in the inbox. You see them the next time you wake, for any reason, or with your next tool results while you are awake. Only `station say --wake` wakes you early (`schedule.md`). Messages from other agents on this machine are `agent-mail` events (`mail.md`).
+Messages and other events wait in the inbox. You see them the next time you wake, for any reason, or with your next tool results while you are awake. Only `station say --wake`, or an `on` entry you set yourself, wakes you early (`schedule.md`). Messages from other agents on this machine are `agent-mail` events (`mail.md`).
 
 ## Pace
 

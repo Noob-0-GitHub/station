@@ -94,7 +94,7 @@ def test_baseline(fake_instance):
     root,home=fake_instance
     native=NativeTurns(load(root),home)
     (home/'script.json').write_text(json.dumps([result('sleep'),result('sleep')]))
-    res,state=native.turn('test',dict(conversation=CID,agent=native.agent),True)
+    res,state=native.turn('test',dict(conversation=CID,agent=native.agent,agent_version=native.agent_version()),True)
     assert res['usage']['agy_meter']=='baseline' and not res['usage']['input_tokens']
     state['meter_total']['output_tokens']=500
     res,_=native.turn('test',state,True)

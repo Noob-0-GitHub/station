@@ -78,3 +78,10 @@ def test_discord_followup(tmp_path):
     inbox=home/'.station/inbox';inbox.mkdir(parents=True)
     (inbox/'x.json').write_text(json.dumps(dict(source='test',type='message',text='still works')))
     assert 'still works' in str(invoke(3)) and (d/'error-discord').exists()
+
+
+def test_agent_lists_its_hook_file():
+    """An agent with inheritCustomizations: false must name the hook file itself (relative to the agent file)."""
+    from station.agy import agent_file
+    header = agent_file("x").split("---")[1]
+    assert "inheritCustomizations: false\n" in header and "hooks:\n  - ../hooks.json\n" in header

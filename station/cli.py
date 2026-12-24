@@ -1,4 +1,4 @@
-"""Command line: station init|run|say|mail|event|outbox|status|errors|check."""
+"""Command line: station init|run|say|mail|event|outbox|status|errors|log|check."""
 
 from __future__ import annotations
 
@@ -324,6 +324,7 @@ def parse_since(text: str | None) -> float | None:
 def memory_cmd(root: Path, args) -> int:
     from . import config as config_mod
     from .loop import now_text
+    from .excerpt import correction, excerpt
     from .memory import Memory, MemError
 
     cfg = config_mod.load(root)
@@ -341,7 +342,8 @@ def memory_cmd(root: Path, args) -> int:
                 print(f"({note})")
             for r in results:
                 when = now_text(r["ts"]) if r["ts"] else "undated"
-                body = r["text"] if args.full else (r["text"][:400].rstrip() + ("…" if len(r["text"]) > 400 else ""))
+                body = r["text"] if args.full else excerpt(r["text"], args.query, 400)
+                body = "\n".join(x for x in (correction(r), body) if x)
                 print(f"[{r['id']}] {r['title']} · {when} · by {' and '.join(r['how'])}\n{body}\n")
             if not results:
                 print("nothing found")
@@ -354,7 +356,12 @@ def memory_cmd(root: Path, args) -> int:
             r = mem.show(args.id)
             print(f"[{r['id']}] {r['title']} · {now_text(r['ts']) if r['ts'] else 'undated'} · "
                   f"from {', '.join(r['sources']) or 'nowhere (about to be removed)'}"
-                  f"{'' if r['embedded'] else ' · not embedded yet'}\n{r['text']}")
+                  f"{'' if r['embedded'] else ' · not embedded yet'}")
+            print("\n".join(x for x in (correction(r, 1000), r["text"]) if x))
+            return 0
+        if args.mcmd in ("correct", "uncorrect"):
+            mem.correct(args.id, args.text if args.mcmd == "correct" else None)
+            print(f"memory {args.id} " + ("now shows your correction" if args.mcmd == "correct" else "has no correction any more"))
             return 0
         if args.mcmd == "forget":
             mem.forget(args.id)
@@ -482,6 +489,12 @@ def main(argv=None) -> int:
     ev.add_argument("--type", required=True)
     ev.add_argument("--source", default="system")
     ev.add_argument("text")
+    em = sub.add_parser("emit", help="emit your own event (e.g. build.finished) for a schedule `on` entry; wakes nobody by itself")
+    em.add_argument("event")
+    em.add_argument("--json", dest="data", default="{}", metavar="OBJECT")
+    jg = sub.add_parser("judge", help="try a judge prompt on JSON from stdin (one metered call; changes no alarm)")
+    jg.add_argument("--template")
+    jg.add_argument("--prompt")
     sub.add_parser("outbox")
     st = sub.add_parser("status", help="is it running, which model, what it is doing, credits, notices, errors")
     st.add_argument("--json", action="store_true", help="the raw state and totals")
@@ -512,7 +525,7 @@ def main(argv=None) -> int:
     ms = msub.add_parser("search", help="find memories by meaning and by words")
     ms.add_argument("query")
     ms.add_argument("-n", type=int, default=8)
-    ms.add_argument("--kind", choices=["diary", "chat", "note"])
+    ms.add_argument("--kind", choices=["diary", "chat", "note", "card"])
     ms.add_argument("--since", help="only memories from this date on (YYYY-MM-DD) or this far back (7d, 12h)")
     ms.add_argument("--full", action="store_true", help="whole chunks instead of excerpts")
     ms.add_argument("--json", action="store_true")
@@ -522,6 +535,11 @@ def main(argv=None) -> int:
     msh.add_argument("id", type=int)
     mf = msub.add_parser("forget", help="delete a saved note")
     mf.add_argument("id", type=int)
+    mc = msub.add_parser("correct", help="attach a correction, shown wherever this memory appears")
+    mc.add_argument("id", type=int)
+    mc.add_argument("text")
+    mu = msub.add_parser("uncorrect", help="remove a memory's correction")
+    mu.add_argument("id", type=int)
     my = msub.add_parser("sync", help="index new material now")
     my.add_argument("--max", type=int, default=2000, help="embed at most this many chunks (default 2000)")
     msub.add_parser("status", help="what is indexed, and how much is waiting")
@@ -541,6 +559,13 @@ def main(argv=None) -> int:
     errs = sub.add_parser("errors", help="recent entries of state/errors.jsonl (redacted)")
     errs.add_argument("-n", type=int, default=20)
     errs.add_argument("--json", action="store_true")
+    sub.add_parser("hooks", help="alarms with a hook or script: last result, failures, next check")
+    lg = sub.add_parser("log", help="your recent wakes, sleeps, model failures, retries and quota checks (read-only)")
+    lg.add_argument("-n", type=int, default=20, help="newest N events, 1-1000 (default 20)")
+    lg.add_argument("--kind", action="append", choices=["wake", "sleep", "failure", "retry", "quota"],
+                    help="only this kind (repeatable)")
+    lg.add_argument("--since", help="from this date on (YYYY-MM-DD) or this far back (7d, 12h)")
+    lg.add_argument("--json", action="store_true")
     sub.add_parser("check", help="import all code and load config and templates without calling a model")
     args = p.parse_args(argv)
 
@@ -618,6 +643,19 @@ def main(argv=None) -> int:
     if args.cmd == "event":
         Inbox(root / "inbox").put(args.type, args.source, args.text)
         return 0
+    if args.cmd == "emit":
+        from .triggers import custom_event
+
+        try:
+            data = json.loads(args.data)
+        except ValueError:
+            data = None
+        if not custom_event(args.event) or not isinstance(data, dict) or len(args.data) > 2000:
+            print("station emit: needs a dotted lowercase name of your own (not discord.* or station.*) and a JSON "
+                  "object of at most 2000 characters", file=sys.stderr)
+            return 2
+        Inbox(root / "inbox").put(args.event, "emit", json.dumps(data, ensure_ascii=False))
+        return 0
     if args.cmd == "notify":
         return notify_cmd(root, args)
     if args.cmd == "notices":
@@ -639,7 +677,36 @@ def main(argv=None) -> int:
                 flag = " FATAL" if row.get("fatal") else ""
                 print(f"{now_text(row['ts'])} {row['where']}/{row['kind']}{flag}: {row['message']}")
         return 0
+    if args.cmd == "log":  # before Store, which creates files
+        from . import event_log
+
+        if not 1 <= args.n <= 1000:
+            print("station log: -n must be between 1 and 1000", file=sys.stderr)
+            return 2
+        events = event_log.recent(root / "state", args.n, args.kind, parse_since(args.since))
+        for e in events:
+            print(json.dumps(e) if args.json else event_log.line(e))
+        if not events and not args.json:
+            print("no matching events")
+        return 0
     store = Store(root / "state")
+    if args.cmd == "hooks":
+        from . import hooks
+
+        print(hooks.report(store.load_state(), time.time()))
+        return 0
+    if args.cmd == "judge":
+        from . import config as config_mod, judge
+
+        cfg = config_mod.load(root)
+        home = Path(cfg["home"]).expanduser() if cfg.get("home") else root / "home"
+        try:
+            text = judge.prompt(home, args.template, args.prompt)
+            print(json.dumps(judge.ask(cfg, store.ledger, text, json.load(sys.stdin), True), ensure_ascii=False))
+        except (judge.JudgeError, ValueError) as e:
+            print(f"station judge: {e}", file=sys.stderr)
+            return 2
+        return 0
     if args.cmd == "outbox":
         if store.outbox_path.exists():
             sys.stdout.write(store.outbox_path.read_text())

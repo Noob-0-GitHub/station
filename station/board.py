@@ -63,6 +63,7 @@ class Board:
         self.base = base or self.dir
         self.panel_max_chars = panel_max_chars
         self.max_chars = max_chars
+        self.off: set[str] = set()  # left out for this provider (config), without a hidden overview
         self._cache: dict[str, dict] = {}
 
     # ---- storage ---------------------------------------------------------
@@ -131,7 +132,7 @@ class Board:
                     "Matched panels (names/tags only):\n" + ("\n".join(matched) or "(none)"))
             parts.append(("hidden", f"## hidden · built-in\n{clip(body, self.panel_max_chars)}"))
         for name, fn in self.builtins.items():
-            if name == "hidden" or self._is_hidden(name, [], names, tag_rules):
+            if name == "hidden" or name in self.off or self._is_hidden(name, [], names, tag_rules):
                 continue
             try:
                 body = fn()
@@ -141,7 +142,7 @@ class Board:
                 continue
             parts.append((name, f"## {name} · built-in\n{clip(body, self.panel_max_chars)}"))
         for panel in panels:
-            if self._is_hidden(panel.name, panel.tags, names, tag_rules):
+            if panel.name in self.off or self._is_hidden(panel.name, panel.tags, names, tag_rules):
                 continue
             body = self._command_output(panel, env, now) if panel.command else panel.body
             tags = f" [{', '.join(panel.tags)}]" if panel.tags else ""
@@ -186,7 +187,7 @@ class Board:
                 kind = "command" if p.command else "static"
                 flag = " · hidden" if self._is_hidden(p.name, p.tags, names, tag_rules) else ""
                 lines.append(f"{p.name} · {kind} · tags={p.tags}{flag}")
-            return "\n".join(lines)
+            return "\n".join(line + (" · off by configuration" if line.split(" ", 1)[0] in self.off else "") for line in lines)
         path = self.path(name or "")
         if action == "read":
             if not path.exists():

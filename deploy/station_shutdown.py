@@ -59,6 +59,55 @@ def backoff(directory, unit, state, errors):
     return dict(unit, active='backoff', age=now-first, end=first, stamp=f'{source}:{first}', source=source)
 
 
+# Fixed labels only: a raw error may quote private text, so it is never forwarded.
+CAUSES = (
+    ('agy turn timed out', 'Native turn timed out.'),
+    ('agy did not report a completed turn', 'Native turn ended without completing.'),
+    ('agy returned invalid', 'Invalid closing response.'),
+    ('agy returned an invalid', 'Invalid closing response.'),
+    ('could not start or read the agy subprocess', 'Could not start or read AGY.'),
+)
+KINDS = {'rate_limit':'Rate limit reached.', 'quota':'Quota reached.', 'auth':'Authentication failed.',
+         'request':'Model request failed.', 'config':'Invalid model configuration.',
+         'transient':'Transient model error.'}
+
+
+def native_signal(directory, ts):
+    """Advisory labels only. Never use log correlation to unlock a turn."""
+    logs = directory.parent.parent/'.gemini/antigravity-cli/log'
+    try:
+        matches = [p for p in logs.glob('cli-????????_??????.log')
+                   if not p.is_symlink() and p.is_file() and abs(p.stat().st_mtime-ts) <= 3]
+        if len(matches) != 1:
+            return None
+        with matches[0].open('rb') as f:
+            f.seek(max(0, os.fstat(f.fileno()).st_size-524288))
+            lines = [line for line in f if line.startswith(b'E')]
+        if any(b'] Print mode: run ended with error and no response: NOT_FOUND (code 404)' in line for line in lines):
+            return 'Google 404: native turn interrupted.'
+        if any(b'] Print mode: invalid model selection' in line for line in lines):
+            if any(b'] failed to get model config: UNAVAILABLE (code 503)' in line for line in lines):
+                return 'Google 503: model list unavailable; selection failed.'
+            return 'AGY could not resolve the requested model.'
+    except (OSError, ValueError, TypeError):
+        pass
+    return None
+
+
+def cause(errors, end, directory=None):
+    """Label for the last fatal model error near the stop."""
+    near = [r for r in errors if r.get('fatal') and r.get('where')=='model' and abs(r.get('ts',0)-end)<120]
+    if not near:
+        return 'Cause not recorded.'
+    message = str(near[-1].get('message') or '')
+    if directory is not None and message.startswith('agy did not report a completed turn'):
+        signal = native_signal(directory, near[-1]['ts'])
+        if signal:
+            return signal
+    return next((label for start, label in CAUSES if message.startswith(start)),
+                KINDS.get(near[-1].get('kind'), 'Model call failed.'))
+
+
 def check(directory, unit, state, errors, send):
     unit = backoff(directory, unit, state, errors)
     path = directory / 'shutdown-alert.json'
@@ -81,7 +130,7 @@ def check(directory, unit, state, errors, send):
     end = unit['end']
     last = state.get('last_exit') or {}
     reason = last.get('reason', '') if abs(last.get('ts', 0)-end)<120 else ''
-    if reason in ('stopped','reload','exited','max_calls') and unit['result']=='success':
+    if reason in ('stopped','reload','exited','max_calls') and unit['result']=='success' and not state.get('agy_in_flight'):
         return
     lines = []
     if unit['active']=='backoff':
@@ -89,17 +138,13 @@ def check(directory, unit, state, errors, send):
             return
         lines.append('FATAL  '+unit['source'].ljust(12)+'  Repeated restart failures.')
     elif state.get('agy_in_flight'):
-        if any(r.get('fatal') and r.get('where')=='model' and abs(r['ts']-end)<120
-               and r.get('message','').startswith('agy turn timed out') for r in errors):
-            lines.append('ERROR  station.agy   Native turn timed out.')
-        lines.append('FATAL  station.loop  Uncommitted turn (agy_in_flight).')
+        lines.append('ERROR  station.agy   '+cause(errors, end, directory))
+        lines.append('HOLD   station.loop  Review side effects before resuming.')
     elif unit['age'] < 180:
         return
     elif reason.startswith('stopped after a failed model call ('):
         kind = reason.split('(')[-1].rstrip(')')
-        label = {'rate_limit':'Rate limit reached.', 'auth':'Authentication failed.',
-                 'request':'Model request failed.', 'config':'Invalid model configuration.',
-                 'transient':'Transient model error.'}.get(kind, 'Model call failed.')
+        label = KINDS.get(kind, 'Model call failed.')
         lines.append('FATAL  station.loop  '+label)
     elif reason.startswith('crashed ('):
         lines.append('FATAL  station.loop  Unhandled exception.')

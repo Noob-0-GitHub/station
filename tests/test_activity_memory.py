@@ -43,7 +43,8 @@ def test_activity_off_resumes_visible_queries_only(root, monkeypatch):
 def test_no_visible_text_or_safe_terms_still_uses_existing_vectors(root, monkeypatch):
     fake = FakeEmbeddings(monkeypatch)
     mem = memory(root)
-    thread(root, 'main', [{'role': 'assistant', 'content': 'rainforest ' * 130 + str(i)} for i in range(9)])
+    thread(root, 'main', [{'role': 'assistant', 'content': w * 220} for w in
+                          ('seabird ', 'iceberg ', 'sailboat ', 'woodwork ', 'lighthouse ', 'cottage ', 'orchard ', 'tundra ', 'violin ')])
     mem.sync()
     b = BoardRecall()
     h = [{'role': 'assistant', 'content': [use('bash', 'b1', command='echo private')]}]

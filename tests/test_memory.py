@@ -318,6 +318,7 @@ def test_a_new_thread_starts_with_related_memories(root, monkeypatch):
                             context="Anthony recommended the Rust book.")],
                        [use("bash", "b", command="true")]])
     life.cfg["secrets"]["dir"] = str(root / "keys")
+    life.cfg["memory"]["recall_max_distance"] = 1  # word counts are not real embeddings
     Memory(root, life.cfg, life.store.ledger, home=life.home).sync()
     life.run(max_calls=3)
     first = life.llm.requests[2]["messages"][0]["content"][0]["text"]

@@ -116,7 +116,7 @@ def test_seeded_station_command_from_ai_shell(tmp_path):
 # ---- restart wake --------------------------------------------------------
 
 def asleep_after_registering(tmp_path, minutes=600):
-    life = make(tmp_path, [[use("register", "r", name="Lin")], [{"type": "text", "text": "night"}]])
+    life = make(tmp_path, [[use("register", "r", name="Lin")], [use("schedule", "s", action="sleep")]])
     life.cfg["schedule"]["default_minutes"] = minutes
     life.stopping_after_sleep = True
     orig = life.wait

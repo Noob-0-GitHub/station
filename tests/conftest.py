@@ -36,6 +36,9 @@ def no_network(monkeypatch):
     from station import config as config_mod
 
     monkeypatch.setitem(config_mod.DEFAULTS["pace"], "gap_seconds", 0)
+    from station import agy as agy_mod
+
+    monkeypatch.setattr(agy_mod, "RECOVER_SECONDS", 0)
     # Never start the real Claude Code CLI (it would use a real subscription login): only an
     # explicit fake given by absolute path in claude_code.command may run.
     from station import claude_code

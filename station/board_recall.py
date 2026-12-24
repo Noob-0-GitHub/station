@@ -8,16 +8,18 @@ prepare before composing a visible Board, including after seed().
 
 from __future__ import annotations
 
-import datetime as dt
 import math
 import re
 import time
 from dataclasses import dataclass
 
+from . import clock
+from .excerpt import correction, excerpt
+
 
 _DEFAULTS = dict(enabled=True, limit=3, refresh_seconds=600, query_max_chars=800,
                  excerpt_chars=240, timeout=2)
-_KINDS = ("diary", "chat", "note")
+_KINDS = ("diary", "chat", "note", "card")
 _TOPIC = re.compile(r"[a-z]{4,24}|[\u3400-\u9fff]{2,}")
 _SKIP = re.compile(r"\S*(?:[/@=\\]|https?:|token|secret|password|cookie|bearer|authorization|\d{5}|sk-)\S*", re.I)
 _NOISE = set('this that from with what have will bash tool result output command null true false text '
@@ -57,6 +59,7 @@ class _Entry:
     rows: list[dict]
     word_only: bool = False
     topic: int | None = None
+    query: str = ""  # places the excerpts; process-local, never logged
 
 
 def _settings(cfg):
@@ -183,7 +186,7 @@ def _activity(history):
     return tuple(terms)[:64] if tools else None
 
 
-def _rows(results, settings, only_ids=None):
+def _rows(results, settings, only_ids=None, query=""):
     """Copy only bounded display fields, never retaining full bodies or metadata."""
     out, seen = [], set()
     for row in results:
@@ -198,11 +201,12 @@ def _rows(results, settings, only_ids=None):
         date = "undated"
         if isinstance(stamp, (float, int)) and not isinstance(stamp, bool):
             try:
-                date = dt.datetime.fromtimestamp(stamp, dt.timezone.utc).date().isoformat()
+                date = clock.at(stamp).date().isoformat()
             except (ValueError, OverflowError, OSError):
                 pass
         out.append(dict(id=cid, kind=row["kind"], title=_one_line(row.get("title"), 160),
-                        date=date, text=_one_line(row.get("text"), settings.excerpt_chars)))
+                        date=date, text=excerpt(row["text"], query, settings.excerpt_chars)
+                        if isinstance(row.get("text"), str) else "", corrected=correction(row, 160)))
         seen.add(cid)
         if len(out) >= settings.limit:
             break
@@ -262,7 +266,7 @@ class BoardRecall:
                 if entry is not None and entry.rows:
                     ids = [row["id"] for row in entry.rows]
                     memory = factory()
-                    validated = _rows(memory.cached(ids), settings, set(ids))
+                    validated = _rows(memory.cached(ids), settings, set(ids), entry.query)
                     by_id = {row["id"]: row for row in validated}
                     entry.rows = [by_id[cid] for cid in ids if cid in by_id]
                 return None
@@ -289,8 +293,9 @@ class BoardRecall:
                     note = entry.word_only
             else:
                 results, note = memory.search(query, limit=settings.limit, timeout=settings.timeout)
-            rows = _rows(results, settings)
-            self._cache[tid] = _Entry(settings.key, rows, bool(note), topic)
+            looked = " ".join(hints) if hints is not None else query
+            rows = _rows(results, settings, query=looked)
+            self._cache[tid] = _Entry(settings.key, rows, bool(note), topic, looked)
             return self._event(True, rows)
         except Exception as error:
             self._cache.pop(tid, None)
@@ -303,15 +308,15 @@ class BoardRecall:
             self._attempts[tid] = (now, interval)
             return self._event(searched, error=error)
 
-    def seed(self, tid, cfg, results, note=None) -> None:
+    def seed(self, tid, cfg, results, note=None, query="") -> None:
         """Copy Focus-new structured results; invalid automatic settings are inert."""
         try:
             settings = _settings(cfg)
             if settings is None:
                 self._cache.pop(tid, None)
                 return
-            rows = _rows(results, settings)
-            self._cache[tid] = _Entry(settings.key, rows, bool(note))
+            rows = _rows(results, settings, query=query)
+            self._cache[tid] = _Entry(settings.key, rows, bool(note), query=query)
             self._attempts[tid] = (self._now(), settings.refresh)
         except Exception:
             self._cache.pop(tid, None)
@@ -329,7 +334,7 @@ class BoardRecall:
             if entry.word_only:
                 lines.append("(word matches only)")
             for row in entry.rows[:settings.limit]:
-                lines.append(f"- [{row['id']}] {row['title']} · {row['date']}: {row['text']}")
+                lines.append(f"- [{row['id']}] {row['title']} · {row['date']}: {row['corrected'] + ' ' if row['corrected'] else ''}{row['text']}")
             return "\n".join(lines)
         except Exception:
             return None

@@ -33,11 +33,11 @@ Sets when you wake, or explicitly ends this awake turn with `sleep`. Other actio
 
 ## focus
 
-Opens, switches and closes threads; these actions can carry a short `context`. `model` inspects or changes a thread's provider/model/effort/fallback without switching. `new` and `switch` also accept model settings; `inherit: true` clears thread overrides. Full description in `threads.md`.
+Opens, switches and closes threads; these actions can carry a short `context`. `new` and `switch` can leave a `bookmark` on the thread you leave; `bookmark` and `unbookmark` set, show or clear one without switching. `model` inspects or changes a thread's provider/model/effort/fallback without switching. `new` and `switch` also accept model settings; `inherit: true` clears thread overrides. Full description in `threads.md`.
 
 ```json
 {"action": "new", "title": "Learn Rust", "goal": "finish chapter 4 of the book"}
-{"action": "switch", "id": "main"}
+{"action": "switch", "id": "main", "bookmark": "Chapter 3 done; next: borrowing"}
 {"action": "close", "context": "Chapter 4 done. Ownership finally makes sense."}
 ```
 
@@ -62,14 +62,20 @@ A diary in `~/diary/YYYY-MM-DD.md`, one file per day, each entry headed by its t
 
 ## todo
 
-A todo list in `~/todo.json`. Open items are shown on the board.
+A todo list in `~/todo.json`. Open items are shown on the board. An item added with a `date` is a note for that day.
 
 ```json
 {"action": "add", "text": "reply to the email about the meetup"}
 {"action": "done", "id": 2}
 {"action": "drop", "id": 3}
 {"action": "list"}
+{"action": "add", "text": "ask how the trip went", "date": "2027-01-04"}
 ```
+
+- `date` is `YYYY-MM-DD` in this server's time zone, today or later.
+- The note stays off the board until that day (`list` shows it as `later`). From then on it is at the top of the `todo` panel, as `note for 2027-01-04`, until you `done` or `drop` it, however many days pass.
+- It never wakes you. If you need to be awake for it, set an alarm (`schedule.md`).
+- To move a note, drop it and add it again.
 
 ## board
 
@@ -120,12 +126,13 @@ Images whose long side is over 1568 pixels are scaled down. The result is a line
 
 ## memory
 
-Your long-term memory: diary entries, every conversation (also from before compressions) and notes you saved. Details in `memory.md`.
+Your long-term memory: diary entries, every conversation (also from before compressions), notes you saved and your cards. Details in `memory.md`.
 
-- `search`: `query`; optional `kind` (`diary`, `chat`, `note`), `since` (a date like `2026-10-31` or an age like `7d`), `limit` (default 8). Finds by meaning and by words; each result has an id.
+- `search`: `query`; optional `kind` (`diary`, `chat`, `note`, `card`), `since` (a date like `2026-10-31` or an age like `7d`), `limit` (default 8). Finds by meaning and by words; each result has an id.
 - `show`: `id`. One memory in full, and where it came from.
 - `add`: `text`. Saves a note.
-- `forget`: `id`. Deletes a note (diary entries and conversations follow their files).
+- `forget`: `id`. Deletes a note (diary entries, cards and conversations follow their files).
+- `correct`: `id`, `text`. Attaches what turned out to be true to a memory that was wrong; it is shown with it from then on. `uncorrect`: `id` removes it.
 
 ```json
 {"action": "search", "query": "the poem about the sea", "since": "30d"}

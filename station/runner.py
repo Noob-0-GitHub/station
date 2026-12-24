@@ -45,8 +45,9 @@ class Runner:
             self.ids = (pw.pw_uid, pw.pw_gid)
             self.prefix = ["setpriv", f"--reuid={pw.pw_uid}", f"--regid={pw.pw_gid}", "--clear-groups", "--"]
 
-    def run(self, command: str, timeout: float, env: dict | None = None) -> tuple[int | None, str]:
-        """Return (exit code or None on timeout, combined output)."""
+    def run(self, command: str, timeout: float, env: dict | None = None,
+            err: list | None = None) -> tuple[int | None, str]:
+        """Return (exit code or None on timeout, combined output). With `err`, stderr goes there instead."""
         full_env = {
             "PATH": f"{self.cwd}/bin:/usr/local/bin:/usr/bin:/bin",
             "HOME": self.cwd,
@@ -61,11 +62,11 @@ class Runner:
             env=full_env,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
+            stderr=subprocess.STDOUT if err is None else subprocess.PIPE,
             start_new_session=True,
         )
         try:
-            out, _ = proc.communicate(timeout=timeout)
+            out, errors = proc.communicate(timeout=timeout)
             code: int | None = proc.returncode
         except subprocess.TimeoutExpired:
             try:
@@ -73,11 +74,13 @@ class Runner:
             except ProcessLookupError:
                 pass
             try:
-                out, _ = proc.communicate(timeout=5)
+                out, errors = proc.communicate(timeout=5)
             except subprocess.TimeoutExpired:  # a detached child still holds the pipe
                 proc.kill()
-                out = b""
+                out, errors = b"", b""
             code = None
+        if err is not None:
+            err.append(clip((errors or b"").decode(errors="replace"), self.max_output))
         return code, clip(out.decode(errors="replace"), self.max_output)
 
     # ---- files in the AI's home ------------------------------------------

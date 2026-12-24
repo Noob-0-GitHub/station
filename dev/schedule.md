@@ -38,7 +38,7 @@ Two expressions that differ in text but describe the same times (`0 9 * * *` and
 
 Every interval and cron entry can carry a `note` (up to 200 characters). It appears in `schedule list` and in the wake-up message, for example `cron #3 30 22 * * *：看会儿书。`
 
-Messages and other events never wake the AI. They stay in the inbox and are delivered with the next wake-up message, together with the reason for waking.
+Messages and other events do not wake the AI unless it set an `on` entry for them (`docs/schedule.md`). They stay in the inbox and are delivered with the next wake-up message, together with the reason for waking.
 
 ## Hooks
 
@@ -48,7 +48,7 @@ The source is marked handled before its hook runs, so a crash during a hook does
 
 `$CTX_WAKE` tells the hook which kind of wake it is guarding. The 09:00 wake never runs a hook.
 
-A hook that asks a small model whether to wake is possible in principle, but the hook runs without any model credentials. Giving it a judging command (the runtime makes the call, the hook only sees the verdict) is an open design question.
+A `script` returns a JSON decision instead of an exit code, and may hand data to an optional judge: the runtime makes the metered call, the script only passes the data (`station/hooks.py`, `station/judge.py`; off by default). Scripts are stored in their own field, so older code that ignores the field wakes the AI instead of reading exit 0 as "skip".
 
 ## Restarts
 

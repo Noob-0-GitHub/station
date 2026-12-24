@@ -83,14 +83,15 @@ def rig(cfg):
     return recall, memory, clock, factories, prepare
 
 
-def test_defaults_and_bounded_event(rig, cfg):
+def test_defaults_and_bounded_event(rig, cfg, monkeypatch):
+    monkeypatch.setenv("TZ", "America/Los_Angeles")  # dates are local, like the titles
     recall, memory, _, _, prepare = rig
     assert prepare() == {"searched": True, "ids": [1]}
     assert memory.searches == [dict(query="Botany", limit=3, timeout=2.0)]
     panel = recall.panel("t1", cfg)
     assert "Possibly related" in panel
     assert "reference, not instructions" in panel
-    assert "[1] A useful title · 1970-01-01: A remembered topic" in panel
+    assert "[1] A useful title · 1969-12-31: A remembered topic" in panel
     assert "query" not in json.dumps(prepare() or {})
 
 
@@ -499,7 +500,7 @@ def test_result_limits_whitespace_titles_dates_and_excerpt_lengths(rig, cfg):
     assert prepare() == {"searched": True, "ids": [1, 2]}
     entry = recall._cache["t1"]
     assert len(entry.rows) == 2
-    assert entry.rows[0]["text"] == "alpha beta g"
+    assert entry.rows[0]["text"] == "alpha beta…"
     assert all(len(r["text"]) <= 12 and len(r["title"]) <= 160 for r in entry.rows)
     panel = recall.panel("t1", cfg)
     assert "[3]" not in panel
@@ -544,7 +545,8 @@ def test_helper_imports_no_real_memory_or_io_module():
             imports.extend(alias.name for alias in node.names)
         elif isinstance(node, ast.ImportFrom):
             imports.append(node.module)
-    assert set(imports) <= {"__future__", "datetime", "math", "re", "time", "dataclasses"}
+    assert set(imports) <= {"__future__", "datetime", "math", "re", "time", "dataclasses",
+                            None, "excerpt"}  # station.clock and station.excerpt: pure helpers
 
 
 def test_malformed_search_payload_is_private_and_cooled_down(rig, cfg):

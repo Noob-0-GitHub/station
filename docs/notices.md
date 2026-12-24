@@ -37,7 +37,7 @@ Read notices disappear a week after you read them. Expired ones disappear at onc
 
 ## Being woken by notices
 
-Notices never wake you, the same as events. If you want to be woken when something arrives, use a schedule hook (see `schedule.md`). `station notices --quiet` prints nothing and exits 1 when anything matches, so a hook with it cancels the wake when there is nothing new:
+Notices never wake you by themselves. If you want to be woken when something arrives, use a schedule hook (see `schedule.md`). `station notices --quiet` prints nothing and exits 1 when anything matches, so a hook with it cancels the wake when there is nothing new:
 
 ```json
 {"action": "cron", "expr": "*/15 * * * *", "note": "check notices", "hook": "station notices --quiet --min-priority high"}

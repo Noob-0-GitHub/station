@@ -41,5 +41,7 @@ def test_second_failure_still_stops(fake_instance, second):  # noqa: F811
 
 def test_unfinished_turn_is_not_asked(fake_instance):  # noqa: F811
     root, home = fake_instance
-    _, outcome = play(root, home, "interrupted")
-    assert outcome == "agy_blocked" and len(read_calls(home)) == 2
+    _, outcome = play(root, home, "interrupted", "interrupted", result("continue"))
+    calls = read_calls(home)
+    assert outcome == "max_calls" and len(calls) == 4  # recovery and a later retry, never a closing request
+    assert not any("could not read the closing response" in c["prompt"] for c in calls)

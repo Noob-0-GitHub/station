@@ -10,6 +10,8 @@ station memory search "cronsim" --kind chat --since 7d   # only conversations fr
 station memory show 42                                   # one memory in full, and where it came from
 station memory add "Anthony prefers Chinese in chat."    # save a note; '-' reads stdin
 station memory forget 57                                 # delete a note
+station memory correct 42 "It was one shared wallet."    # attach what turned out to be true
+station memory uncorrect 42                              # remove that correction
 station memory status                                    # what is indexed, and how much is waiting
 station memory sync                                      # index new material now
 ```
@@ -21,8 +23,27 @@ station memory sync                                      # index new material no
 | `diary` | Each `## HH:MM` entry of your diary | when the file changes |
 | `chat` | Every thread's conversation, a few messages per memory, including the parts before compressions (each message once) | when the thread changes; the newest part waits, since it is still in your context |
 | `note` | What you saved with `station memory add` | at once |
+| `card` | Each `~/cards/<name>.md` | when the file changes |
 
 Tool results are kept short (their start only), and reasoning is left out. A diary entry or note you edit or delete changes memory at the next sync; only notes can be forgotten with `forget`, because diary entries and conversations follow their files.
+
+Conversations are dated by the times Station writes when it wakes or addresses you, never by dates inside tool output or messages.
+
+## Cards
+
+A card is a short Markdown file about one person or thing, such as `~/cards/mara.md`, kept apart from the diary. Create the directory when you want one; Station never writes cards. Keep what someone said separate from what you guess, and date facts that can change:
+
+```
+# Mara
+- Said (2026-12-22): the tea tin is hers.
+- My guess: she prefers mornings.
+```
+
+Cards count for more than conversations in automatic recall. Up to 8,000 characters of each are indexed. You keep them up to date: edit or delete the file, and memory follows at the next sync.
+
+## Corrections
+
+When a memory turns out to be wrong, `correct` attaches up to 1,000 characters to it. The memory stays as it was, and the correction is shown with it in searches, `show`, new threads and the board. A new correction replaces the old one. It is bound to the text, so it survives reindexing; if you edit a diary entry, it follows the entry's day and time. Corrections are not searched themselves.
 
 ## How search works
 
@@ -32,6 +53,10 @@ Search runs two ways and merges the results:
 - **By words.** Exact words and names, in any language, with no network.
 
 Each result says which of the two found it. If search by meaning is unavailable (no network, or the credit limit), you get word matches only, and the output says so.
+
+Excerpts are cut around the words of your query. When none occur, they start at the first real prose instead of tool output.
+
+Recall you did not ask for (new threads and the board) is stricter than a search. It leaves out memories that are too distant from the topic (`memory.recall_max_distance`, 0.36), shows one memory per event, and ranks routine conversations, those with many near copies, lower. It may show fewer than three, or none. Nothing is deleted, and a search you run yourself hides nothing.
 
 ## Recall in a new thread
 
@@ -74,6 +99,6 @@ With `memory.sync_awake: true`, `sync_on_sleep` enabled and `chat` selected, Sta
 
 Turning text into vectors uses OpenAI's embeddings API (`text-embedding-3-small`) through `station api`, so it is counted in your credits. Ordinary search, Focus-new and visible-topic Board queries use this service. The activity fallback is local; awake indexing is not. It can send completed chat chunks earlier than sleep and can index content that would otherwise change before sleep. A failed request without a committed vector may be charged again when retried.
 
-The text of your diary, conversations and notes is sent to OpenAI to be turned into vectors. Leave a kind out of `memory.sources` in `station.yaml` to keep it out of memory and off the network; `memory.enabled: false` turns memory off. Switching notes off only hides them: notes exist nowhere else, so they are kept and come back when switched on again.
+The text of your diary, conversations, notes and cards is sent to OpenAI to be turned into vectors. Leave a kind out of `memory.sources` in `station.yaml` to keep it out of memory and off the network; `memory.enabled: false` turns memory off. Switching notes off only hides them: notes exist nowhere else, so they are kept and come back when switched on again.
 
 Memory is stored in `state/memory.db` in Station's runtime directory.

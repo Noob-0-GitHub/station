@@ -15,6 +15,24 @@ A thread is a separate conversation for one thing you want to focus on. `main` i
 
 Thread ids are automatic sequential identifiers (`t1`, `t2`, ...), not random and not user-selected. `main` is reserved. `id` selects an existing thread, never names a new one. The board's `threads` panel shows them.
 
+## Bookmarks
+
+A bookmark is one line on a thread saying where you were and what comes next. `context` briefs the thread you go to; a bookmark stays on the thread you leave.
+
+```json
+{"action": "new", "title": "Fix the parser", "bookmark": "Halfway through the mail; next: answer Mara"}
+{"action": "switch", "id": "main", "bookmark": "Tests written; next: the empty-input case", "context": "Taking a break."}
+{"action": "bookmark", "bookmark": "Waiting for the build"}
+{"action": "bookmark", "id": "t1"}
+{"action": "unbookmark"}
+```
+
+- On `new` and `switch`, `bookmark` is saved on the thread you are leaving. It is optional.
+- `bookmark` sets this thread's bookmark, or that of an open thread named by `id`, without switching. Without text it shows the current one.
+- You see it, with the time you set it, when you come back to the thread (also when closing a child returns you there), and under the thread in the board's `threads` panel, cut to 120 characters.
+- At most 300 characters; line breaks become spaces. A new one replaces the old. It stays until you replace it or use `unbookmark`; an empty `bookmark` changes nothing.
+- `close` takes no bookmark, because a closed thread is not returned to. Use `context`.
+
 ## Models per thread
 
 On `main`, provider, model and fallback come exclusively from `station.yaml`. Only effort and `inherit: true` (reset effort) are adjustable with Focus. This also applies when switching back or targeting main by id. The model selection options below apply to child threads. For native AGY, use the narrower contract in `native.md`.

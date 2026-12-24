@@ -66,8 +66,20 @@ class Diary:
         raise ValueError(f"unknown action: {action}")
 
 
+def _date(value) -> str | None:
+    """A real YYYY-MM-DD, or None."""
+    try:
+        return value if DATE_RE.match(value) and dt.date.fromisoformat(value) else None
+    except (TypeError, ValueError):
+        return None
+
+
 class Todo:
-    """A small JSON list. Open items show on the board."""
+    """A small JSON list. Open items show on the board.
+
+    An item with a `date` is a note for that day: open like the others, but off the board until then.
+    It has no deadline, so it is never called late, and nothing here wakes anyone.
+    """
 
     def __init__(self, path, runner: Runner, home):
         self.path = Path(path)
@@ -88,18 +100,29 @@ class Todo:
                 return item
         raise ValueError(f"no open todo #{item_id}")
 
-    def tool(self, action: str, text: str | None = None, id: int | None = None) -> str:
+    def tool(self, action: str, text: str | None = None, id: int | None = None,
+             date: str | None = None) -> str:
         data = self.load()
         now = clock.now().isoformat(timespec="minutes")
+        if date in (None, ""):  # some routes fill unused fields with ""
+            date = None
+        elif action != "add":
+            raise ValueError("date only goes with add; to move a note, drop it and add it again")
+        elif not _date(date):
+            raise ValueError(f"date must be a real day as YYYY-MM-DD: {date}")
+        elif date < today():
+            raise ValueError(f"{date} has passed; today is {today()}")
         if action == "add":
             text = (text or "").strip()
             if not text:
                 raise ValueError("todo text is empty")
             item = {"id": data["next"], "text": text, "status": "open", "created": now}
+            if date:
+                item["date"] = date
             data["next"] += 1
             data["items"].append(item)
             self.save(data)
-            return f"added #{item['id']}"
+            return f"added #{item['id']}" + (f"; on the board from {date}" if date else "")
         if action in ("done", "drop"):
             if id is None:
                 raise ValueError(f"{action} needs id")
@@ -115,7 +138,14 @@ class Todo:
     def render(self, all_items: bool = False) -> str:
         items = self.load()["items"]
         open_items = [i for i in items if i["status"] == "open"]
-        lines = [f"- [ ] #{i['id']} {i['text']}" for i in open_items]
+        notes = [i for i in open_items if i.get("date")]
+        # A hand-edited date that cannot be read shows now rather than never.
+        shown = [i for i in notes if not _date(i["date"]) or i["date"] <= today()]
+        lines = [f"- note for {i['date']}: #{i['id']} {i['text']}" for i in shown]
+        lines += [f"- [ ] #{i['id']} {i['text']}" for i in open_items if not i.get("date")]
+        if all_items:
+            later = sorted((i for i in notes if i not in shown), key=lambda i: i["date"])
+            lines += [f"- later, {i['date']}: #{i['id']} {i['text']}" for i in later]
         closed = [i for i in items if i["status"] != "open"]
         recent = closed if all_items else [i for i in closed if i.get("closed", "").startswith(today())]
         for i in recent[-5:]:

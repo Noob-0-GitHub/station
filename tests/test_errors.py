@@ -117,7 +117,7 @@ def test_transient_failures_recover_and_tell_the_ai(tmp_path):
     life = failing(tmp_path, [LLMError("HTTP 503", "transient"), LLMError("HTTP 503", "transient")],
                    [[use("register", "r", name="Lin")], [use("bash", "b", command="true")]], retry_minutes=2)
     assert life.run(max_calls=2) == "max_calls"
-    assert life.pauses == [120, 120]
+    assert life.pauses == [60, 120]
     logged = rows(tmp_path)
     assert [r["kind"] for r in logged] == ["transient", "transient", "recovered"]
     assert not any(r["fatal"] for r in logged)

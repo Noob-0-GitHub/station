@@ -24,6 +24,8 @@ DEFAULTS: dict = {
     "agy": {
         "command": "/opt/station-agy/agy",  # provider: agy (native turn mode, not a fallback)
         "timeout_seconds": 600,
+        "keep_alive": False,  # reuse one print process across turns and sleeps
+        "recycle_at": "04:00",  # with keep_alive: replace an idle process daily after this time; null = never
         "rotate_after_turns": 40,  # start a new native conversation with the most recent checkpoint
         # ... or once the live context passes this; agy's own lossy compaction fires around 250K.
         "rotate_context_tokens": 160000,
@@ -31,6 +33,9 @@ DEFAULTS: dict = {
         # default system prompt, identity and builtin tools. null = agy's default agent.
         "agent": "station",
         "execution": "sandbox",  # account: unattended access as the dedicated Unix user
+        # Station tools as an MCP server, answered within the turn; needs execution: account.
+        "mcp": False,
+        "hide_panels": ["clock", "usage", "system"],  # board panels left out under AGY, which stamps every turn with the time
         "telegram": "disabled",  # send: text bridge; account + send also enables direct CLI media
     },
     "cache_ttl": "1h",  # Anthropic only: "5m" or "1h"
@@ -68,9 +73,22 @@ DEFAULTS: dict = {
         "morning_at": None,  # optional local HH:MM daily wake; null disables it
         "min_minutes": 1,
         "max_minutes": 10080,  # one week
-        "max_entries": 20,  # cron + at entries
+        "max_entries": 20,  # cron and wait entries together
         "hook_timeout": 60,  # seconds; a hook that times out wakes the AI
+        "max_defer_minutes": 1440,  # a script that keeps deferring wakes the AI after this long
         "poll_seconds": 1.0,
+    },
+    "judge": {
+        # Optional small model for wake scripts and event triggers (docs/schedule.md). Off by default:
+        # it sends the resident's chosen data to the OpenAI API and is metered like `station api`.
+        "enabled": False,
+        "model": "gpt-5.4-nano",
+        "effort": "low",
+        "private": False,  # false: DMs, agent mail and local messages are never sent; they wake directly
+        "daily_calls": 100,
+        "daily_credits": 0.1,
+        "max_output_tokens": 1000,
+        "timeout": 30,
     },
     "pace": {
         # Seconds between a reply's tools finishing (or a text-only reply) and the next model call.
@@ -137,13 +155,14 @@ DEFAULTS: dict = {
         "enabled": True,
         "model": "text-embedding-3-small",
         "dimensions": 512,  # the model gives 1536; 512 keeps most of the quality at a third of the size
-        "sources": ["diary", "chat", "note"],
+        "sources": ["diary", "chat", "note", "card"],
         "sync_on_sleep": True,  # index new material each time the AI falls asleep ...
         "sync_max_chunks": 200,  # ... at most this many new chunks per sleep (the rest wait for the next)
         "sync_seconds": 60,
         "sync_awake": True,  # bounded chat-only indexing between committed turns
         "activity_recall": True,  # local semantic + lexical fallback for tool-driven work
         "recall_on_new": 3,  # memories added to a new thread's first message (0 = none); one search per `focus new`
+        "recall_max_distance": 0.36,  # automatic recall leaves out anything less related (cosine distance)
         "recall_timeout": 10,  # seconds the search by meaning may take; then word matches only
         "board_recall": {
             "enabled": True,

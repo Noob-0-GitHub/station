@@ -5,7 +5,8 @@ VIEW_FIELDS = frozenset({"hide_boards", "hide_tags"})
 SETTING_FIELDS = MODEL_FIELDS | VIEW_FIELDS
 MODEL_ACTIONS = frozenset({"new", "switch", "model"})
 VIEW_ACTIONS = frozenset({"new", "switch", "view"})
-ACTIONS = MODEL_ACTIONS | VIEW_ACTIONS | {"close"}
+BOOKMARK_ACTIONS = frozenset({"new", "switch", "bookmark"})
+ACTIONS = MODEL_ACTIONS | VIEW_ACTIONS | {"close", "bookmark", "unbookmark"}
 
 
 def _placeholder(field: str, value) -> bool:
@@ -16,7 +17,7 @@ def _placeholder(field: str, value) -> bool:
     """
     if value is None:
         return True
-    if field in {"provider", "model", "effort", "context"}:
+    if field in {"provider", "model", "effort", "context", "bookmark"}:
         return isinstance(value, str) and value == ""
     if field in {"fallback", "hide_boards", "hide_tags"}:
         return isinstance(value, list) and not value
@@ -87,7 +88,15 @@ def focus_args(args: dict) -> dict:
                 out.pop(key, None)
     if action == "new" and out.get("id") in (None, ""):
         out.pop("id", None)
-    if action in ("view", "model") and "context" in out:
+    if "bookmark" in out:
+        if _placeholder("bookmark", out["bookmark"]):  # never a clear: that is unbookmark
+            del out["bookmark"]
+        elif action not in BOOKMARK_ACTIONS:
+            raise ValueError(f"{action} does not take a bookmark; use new, switch or bookmark"
+                             + (" (a closed thread keeps none; use context)" if action == "close" else ""))
+        elif not isinstance(out["bookmark"], str):
+            raise ValueError("bookmark must be a string")
+    if action in ("view", "model", "bookmark", "unbookmark") and "context" in out:
         if not _placeholder("context", out["context"]):
             raise ValueError(f"{action} does not carry context; use new, switch or close")
         del out["context"]

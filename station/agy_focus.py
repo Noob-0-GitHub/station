@@ -1,5 +1,6 @@
 """Reviewed AGY selectors. Never turn a native thread into a different provider."""
 import json
+import sqlite3
 import subprocess
 import time
 
@@ -53,16 +54,52 @@ def fetch(agy):
 
 
 def quota(agy):
-    from .agy_meter import parse, GROUPS
-    pools = parse(fetch(agy))
+    """Live reading. Kept as a sample too, so the next estimate starts from it."""
+    from .agy_meter import DB, GROUPS, parse, record as sample
+    text = fetch(agy)
+    pools = parse(text)
+    diag = getattr(agy, "diag", None)
+    if pools and diag is not None:
+        try:
+            sample(diag.path.parent, time.time(), text)
+        except (OSError, ValueError, sqlite3.Error) as e:
+            record(agy, "quota_sample_failed", db=DB, outcome=type(e).__name__)
     return {label: any(w['remaining'] is not None for w in pools[key].values()) and
             all(w['remaining'] != 0 for w in pools[key].values())
             for label,key in GROUPS.items() if key in pools}
 
 
+FRESH_SECONDS = 20 * 60   # skip the live lookup; the meter timer samples every 15 minutes
+RECENT_SECONDS = 45 * 60  # after a failed lookup
+ESTIMATE_FLOOR = 10       # percentage points that must be left in every window
+BURN_PER_HOUR = 40        # assumed drain since the sample: the fastest seen in a week was 10 points in 15 minutes
+
+
+def estimate(agy, pool, limit):
+    """Is there clear room by the last good sample, after assuming the fastest known drain since then?"""
+    from .agy_meter import report
+    diag = getattr(agy, "diag", None)
+    if diag is None:
+        return False
+    now = time.time()
+    view = report(diag.path.parent, now)
+    if not view.get("sampled_at"):
+        return False
+    age = now - view["sampled_at"]
+    windows = [w for w in view["pools"].get(pool, {}).values() if w["remaining"] is not None]
+    if not windows or not 0 <= age <= limit or any(w["reset"] and w["reset"] <= now for w in windows):
+        return False
+    left = min(w["remaining"] for w in windows) - age / 3600 * BURN_PER_HOUR
+    ok = left > ESTIMATE_FLOOR
+    record(agy, "quota_estimate", pool=pool, used=ok, age=round(age), left=round(left, 1))
+    return ok
+
+
 def resolve(agy, route):
     model, effort = route["model"], route.get("effort") or "medium"
     selector(model, effort)
+    if estimate(agy, "partners" if model.startswith("claude-") else "gemini", FRESH_SECONDS):
+        return model, effort, ""
     pools = quota(agy)
     if model.startswith("claude-"):
         if pools.get("Claude and GPT models"):
@@ -72,6 +109,8 @@ def resolve(agy, route):
         model, effort = agy.model, agy.effort
     else:
         note = ""
+    if "Gemini Models" not in pools and estimate(agy, "gemini", RECENT_SECONDS):
+        pools["Gemini Models"] = True
     if "Gemini Models" not in pools:
         # No reading is not an empty quota: the lookup can time out while plenty is left.
         error = LLMError("AGY quota check failed, so the remaining quota is unknown; checking again shortly", "quota")

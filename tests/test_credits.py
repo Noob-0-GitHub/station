@@ -236,7 +236,9 @@ def test_tavily_through_the_web_tool_is_metered_from_usage(tmp_path, keys, monke
     life = make(tmp_path, [[use("register", "r", name="Lin")], [use("web", "w1", action="search", query="q")],
                            [use("web", "w2", action="extract", urls=["https://a"])], [use("bash", "b", command="true")]])
     life.cfg["secrets"]["dir"] = str(keys)
+    life.cfg["memory"]["enabled"] = False  # awake indexing and recall also call a paid API (OpenAI embeddings)
     life.run(max_calls=4)
+    assert [r.full_url for r in http.requests] == ["https://api.tavily.com/search", "https://api.tavily.com/extract"]
     sent = [json.loads(r.data) for r in http.requests]
     assert all(b["include_usage"] is True for b in sent)
     assert http.requests[0].get_header("Authorization") == "Bearer tvly-test"
